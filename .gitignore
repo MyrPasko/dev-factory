@@ -1,0 +1,6 @@
+# Local workspace context, diagnostics and scratch artifacts.
+/.local/
+/obsidian-staging/
+/work/
+
+.DS_Store
