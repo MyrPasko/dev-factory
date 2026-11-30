@@ -52,10 +52,9 @@ in [.gitignore](.gitignore) must stay untracked.
 ## Verify and deliver
 
 For documentation changes, check whitespace, relative links, commands, repository
-names and claims about implemented behavior. There is no application test command
-yet; [the README](README.md#project-status) records implementation status. When
-runtime code is introduced, add its repeatable build and test commands alongside
-the implementation.
+names and claims about implemented behavior. For runtime changes, follow the
+[setup and test commands](README.md#run-the-skeleton) and report skipped checks
+separately. Keep the [verification baseline](docs/skeleton.md) current.
 
 Open a pull request from the pushed task branch to `main`. Describe the resulting
 behavior or documentation, the checks performed and any remaining limitations.
