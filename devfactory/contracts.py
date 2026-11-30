@@ -1,0 +1,163 @@
+"""Validated worker boundary. Roles can propose file contents, never host commands."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Annotated, Literal, Protocol
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    model_validator,
+)
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")]
+Role = Literal[
+    "planner", "plan_evaluator", "executor", "reviewer", "requirements", "test_writer", "polisher"
+]
+ROLES = {
+    "planner": "Propose concrete steps tied to criteria, repository rules and evidence. Incorporate prior feedback and repair history.",
+    "plan_evaluator": "Independently evaluate the proposed plan and shared contract against the current criteria and evidence. Explain required revisions.",
+    "executor": "Implement the approved plan or assigned repairs only. Supply complete text for changed files relative to this repository.",
+    "reviewer": "Review the actual candidate. Reproduce prior findings with their original identifiers. Separate blocking defects from advisory suggestions.",
+    "requirements": "Verify each assigned criterion against this candidate and report gaps. Include evidence for every covered criterion.",
+    "test_writer": "Add meaningful regression tests for the assigned criteria. Unit tests belong with the service. API suite changes belong in the test repository.",
+    "polisher": "Apply necessary repository conventions. Preserve the approved behavior. Return an empty edit list when the candidate already conforms.",
+}
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Assignment(Model):
+    repo: Identifier
+    criteria: Annotated[list[Identifier], Field(min_length=1)]
+    task: Text
+
+
+class Plan(Model):
+    verdict: Literal["propose"]
+    steps: Annotated[list[Text], Field(min_length=1)]
+    evidence: Annotated[list[Text], Field(min_length=1)]
+
+
+class ProductPlan(Plan):
+    contract: Text
+
+
+class Decision(Model):
+    verdict: Literal["accept", "revise", "needs_human"]
+    reason: Text
+
+
+class Edit(Model):
+    path: Text
+    content: str
+
+
+class Changes(Model):
+    verdict: Literal["complete"]
+    edits: list[Edit]
+    evidence: Annotated[list[Text], Field(min_length=1)]
+
+
+class Finding(Model):
+    id: Identifier
+    severity: Literal["blocking", "advisory"]
+    expected: Text
+    observed: Text
+    reproduction: Text
+
+
+class Review(Model):
+    verdict: Literal["pass", "repair"]
+    findings: list[Finding]
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if (self.verdict == "repair") != any(f.severity == "blocking" for f in self.findings):
+            raise ValueError("review verdict must match blocking findings")
+        if len({f.id for f in self.findings}) != len(self.findings):
+            raise ValueError("duplicate finding identity")
+        return self
+
+
+class Coverage(Model):
+    verdict: Literal["covered", "gap", "plan_gap"]
+    evidence: dict[Identifier, Text]
+
+
+class Question(Model):
+    criterion: Identifier
+    evidence: Text
+    request: Text
+    impact: Literal["minor", "material"]
+    assumption: Text
+
+
+class Clarification(Model):
+    verdict: Literal["clarify"]
+    question: Question
+
+
+class Dependency(Model):
+    verdict: Literal["external"]
+    repository: Identifier
+    remaining: Text
+    evidence: Text
+
+
+class Stop(Model):
+    verdict: Literal["needs_human"]
+    reason: Text
+
+
+PRODUCT_PLAN = TypeAdapter(ProductPlan | Clarification | Dependency | Stop)
+
+RESPONSES = {
+    role: TypeAdapter(result | Clarification | Dependency | Stop)
+    for role, result in {
+        "planner": Plan,
+        "plan_evaluator": Decision,
+        "executor": Changes,
+        "reviewer": Review,
+        "requirements": Coverage,
+        "test_writer": Changes,
+        "polisher": Changes,
+    }.items()
+}
+
+
+def digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class Worker(Protocol):
+    def run(self, role: str, request: dict, checkout: Path) -> dict: ...
+
+
+class ContextSource(Protocol):
+    def select(self, role: str, repo: str, assignment: dict) -> list[dict]: ...
+
+
+class LocalContext:
+    """Version scoped project material independently for every role request."""
+
+    def __init__(self, entries: list[dict]):
+        self.entries = entries
+
+    def select(self, role, repo, assignment):
+        return [
+            {"source": item["source"], "text": item["text"], "revision": digest(item["text"])}
+            for item in self.entries
+            if item.get("repo", repo) == repo
+            and role in item.get("roles", ROLES)
+            and set(item.get("criteria", ())).issubset(assignment["criteria"])
+        ]

@@ -1,0 +1,692 @@
+"""Checkpointed LangGraph entry points for repository and product runs."""
+
+# The tracing policy must be active before LangGraph and LangSmith are imported.
+# ruff: noqa: E402
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+
+from .privacy import disable_exports
+from .store import Store
+
+disable_exports()
+
+from langgraph.graph import END, START, StateGraph
+from langsmith import tracing_context
+from pydantic import TypeAdapter, ValidationError
+
+from .adapters import Delivery, GitRepo, Jira, git, ref
+from .contracts import (
+    PRODUCT_PLAN,
+    RESPONSES,
+    ROLES,
+    Assignment,
+    ContextSource,
+    Identifier,
+    LocalContext,
+    Worker,
+    digest,
+)
+
+REPO_NODES = [*ROLES, "apply", "unit", "publish"]
+PRODUCT_NODES = ["planner", "plan_evaluator", "delegate", "integrate", "publish"]
+MUTATORS = {"executor", "test_writer", "polisher"}
+WORKFLOW = digest({p.name: p.read_text() for p in sorted(Path(__file__).parent.glob("*.py"))})
+
+
+def move(s, step):
+    s["next"] = step
+
+
+def pause(s, reason, retry, detail=None):
+    s.update(status="paused", reason=reason, retry=retry, detail=detail, next=END)
+
+
+class Controller:
+    def __init__(
+        self,
+        profile: dict,
+        store: Store,
+        jira: Jira,
+        delivery: Delivery,
+        worker: Worker,
+        context: ContextSource | None = None,
+    ):
+        disable_exports()
+        self.profile, self.store = profile, store
+        self.jira, self.delivery, self.worker = jira, delivery, worker
+        self.context = context or LocalContext(profile.get("context", []))
+        self.version = digest([WORKFLOW, profile, ROLES])
+        self.graphs = {
+            kind: self._graph(kind, nodes)
+            for kind, nodes in (("repository", REPO_NODES), ("product", PRODUCT_NODES))
+        }
+
+    def _graph(self, kind, nodes):
+        graph = StateGraph(dict)
+
+        def route(state):
+            return state["next"]
+
+        paths = {node: node for node in [*nodes, END]}
+        graph.add_conditional_edges(START, route, paths)
+        for name in nodes:
+
+            def advance(state, node=name):
+                self._step(state, node)
+                self.store.save(state)
+                return state
+
+            graph.add_node(name, advance)
+            graph.add_conditional_edges(name, route, paths)
+        return graph.compile(name=f"devfactory_{kind}")
+
+    def _repo(self, s):
+        return GitRepo(
+            self.store.root / "git" / s["id"] / s["repo"], self.profile["repos"][s["repo"]]["source"]
+        )
+
+    def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None):
+        if self.store.load(run):
+            raise ValueError("run already exists")
+        assignments = [Assignment.model_validate(a).model_dump() for a in assignments]
+        names = [a["repo"] for a in assignments]
+        if (
+            not names
+            or len(set(names)) != len(names)
+            or (kind == "repository" and len(names) != 1)
+            or not set(names).issubset(self.profile["repos"])
+        ):
+            raise ValueError("invalid repository scope")
+        for a in assignments:
+            if not set(a["criteria"]).issubset(issue["criteria"]):
+                raise ValueError("unknown assigned criterion")
+        if kind == "product" and set(issue["criteria"]) != {
+            c for a in assignments for c in a["criteria"]
+        }:
+            raise ValueError("product assignments must cover every current criterion")
+        s = dict(
+            id=run,
+            kind=kind,
+            key=issue["key"],
+            issue=issue,
+            assignments=assignments,
+            parent=parent,
+            handoff=handoff,
+            status="running",
+            next="planner",
+            turn=0,
+            version=self.version,
+            history=[],
+            repairs={},
+            targets=[],
+            revised=[],
+            checked={},
+            publications={},
+            questions=[],
+            children={},
+            assignment_index=0,
+        )
+        if kind == "repository":
+            s["repo"] = names[0]
+            cfg = self.profile["repos"][s["repo"]]
+            branch = cfg["branches"][issue["type"]].format(issue=issue["key"])
+            if branch == cfg["base"]:
+                raise ValueError("task branch must differ from base")
+            repo = self._repo(s)
+            base = git(repo.path, "rev-parse", "--verify", "refs/heads/" + cfg["base"])
+            start = base
+            if handoff and handoff["sha"] != handoff["base"]:
+                if handoff["repo"] != s["repo"] or handoff["branch"] != branch:
+                    raise ValueError("saved assignment identity mismatch")
+                # Fetch the exact remote ref, then validate ancestry before adoption.
+                git(
+                    repo.path,
+                    "fetch",
+                    self.profile["repos"][s["repo"]]["remote"],
+                    "refs/heads/" + branch,
+                )
+                git(repo.path, "merge-base", "--is-ancestor", handoff["sha"], "FETCH_HEAD")
+                start, base = handoff["sha"], handoff["base"]
+                git(repo.path, "merge-base", "--is-ancestor", base, start)
+            s.update(branch=branch, base=base, sha=repo.start(branch, start))
+        self.store.save(s)
+        return s
+
+    def start(self, key, assignments, *, product=False, run=None):
+        run = run or uuid.uuid4().hex
+        TypeAdapter(Identifier).validate_python(run)
+        with self.store.exclusive():
+            issue = self.jira.read(key)
+            s = self._new(run, "product" if product else "repository", issue, assignments)
+            self._intake(s, issue)
+            return self._drive(s)
+
+    def status(self, run):
+        s = self.store.load(run)
+        if not s:
+            raise KeyError(run)
+        return s
+
+    def _drive(self, s):
+        if self.version != s["version"]:
+            raise ValueError("workflow or profile changed since checkpoint")
+        self.store.save(s)
+        with tracing_context(enabled=False):
+            return self.graphs[s["kind"]].invoke(s, {"recursion_limit": 500, "callbacks": []})
+
+    def _question(self, s, question):
+        identity = digest([s["issue"]["fingerprint"], question])
+        self.jira.clarify(s["key"], identity, question)
+        if question not in s["questions"]:
+            s["questions"].append(question)
+
+    def _intake(self, s, issue):
+        for question in issue["questions"]:
+            self._question(s, question)
+        material = [q for q in issue["questions"] if q["impact"] == "material"]
+        if material:
+            pause(s, "requirements_conflict", "planner", material)
+            return False
+        return True
+
+    @staticmethod
+    def _criterion_evidence(issue, criterion):
+        answers = [c for c in issue["answers"] if c["criterion"] == criterion]
+        return digest([issue["criteria"].get(criterion), answers])
+
+    def _fresh(self, s):
+        issue = self.jira.read(s["key"])
+        if not self._intake(s, issue):
+            return False
+        if issue["fingerprint"] != s["issue"]["fingerprint"]:
+            pause(s, "requirements_changed", "planner")
+            return False
+        return True
+
+    def resume(self, run):
+        with self.store.exclusive():
+            s = self.status(run)
+            if s["parent"]:
+                raise ValueError("resume through the product run")
+            return self._resume(s)
+
+    def _resume(self, s):
+        if self.version != s["version"]:
+            raise ValueError("workflow or profile changed since checkpoint")
+        if s["status"] in ("done", "ready", "frozen") or s.get("reason") == "scope_decision":
+            return s
+        issue = self.jira.read(s["key"])
+        if not self._intake(s, issue):
+            self.store.save(s)
+            return s
+        if s.get("reason") == "worker_clarification" and s.get("blocked_criterion"):
+            criterion, previous = s["blocked_criterion"]
+            if self._criterion_evidence(issue, criterion) == previous:
+                return s
+            del s["blocked_criterion"]
+        changed = issue["fingerprint"] != s["issue"]["fingerprint"]
+        if changed:
+            covered = {c for a in s["assignments"] for c in a["criteria"]}
+            if not covered.issubset(issue["criteria"]) or (
+                s["kind"] == "product" and covered != set(issue["criteria"])
+            ):
+                pause(
+                    s, "assignment_decision", "planner", "Updated criteria require revised assignments."
+                )
+                self.store.save(s)
+                return s
+            # Preserve commits and invalidate all approvals and joined evidence.
+            s.update(
+                issue=issue,
+                next="planner",
+                assignment_index=0,
+                checked={},
+                repairs={},
+                revised=[],
+                targets=[],
+                publications={},
+            )
+            s.pop("tests_at", None)
+            s.pop("polished_at", None)
+        elif s.get("reason") == "worker_clarification":
+            return s
+        elif s["status"] == "paused":
+            move(s, s["retry"])
+        s.update(status="running", reason=None, detail=None)
+        return self._drive(s)
+
+    def _handoff(self, s):
+        checks = self._check_repo(s)
+        result = dict(
+            repo=s["repo"],
+            branch=s["branch"],
+            sha=s["sha"],
+            base=s["base"],
+            issue=s["issue"]["fingerprint"],
+            assignment=s["assignments"][0],
+            remaining=s["detail"],
+            checks=checks,
+            completed=s["history"],
+            completed_executor=s.get("executed_at") == s["sha"],
+        )
+        if s["sha"] != s["base"]:
+            result.update(self.delivery.push(s["repo"], s["branch"], s["sha"], self._repo(s).path))
+        return result
+
+    def freeze(self, run):
+        with self.store.exclusive():
+            s = self.status(run)
+            if self.version != s["version"]:
+                raise ValueError("workflow or profile changed since checkpoint")
+            if s["status"] == "frozen":
+                return s
+            if s["parent"] or s.get("reason") != "scope_decision":
+                raise ValueError("freeze requires a standalone scope decision")
+            if not self._fresh(s):
+                self.store.save(s)
+                return s
+            s["saved"] = self._handoff(s)
+            s["status"] = "frozen"
+            self.store.save(s)
+            return s
+
+    def continue_product(self, run, assignments):
+        with self.store.exclusive():
+            s = self.status(run)
+            if s["parent"] or s.get("reason") != "scope_decision":
+                raise ValueError("product continuation requires a standalone scope decision")
+            if self.version != s["version"]:
+                raise ValueError("workflow or profile changed since checkpoint")
+            names = {a["repo"] for a in assignments}
+            if not {s["repo"], s["detail"]["repository"]}.issubset(names):
+                raise ValueError("continuation must cover the saved assignment and dependency")
+            product_id = s["id"] + "~product"
+            existing = self.store.load(product_id)
+            if existing:
+                if existing["assignments"] != assignments:
+                    raise ValueError("continuation is already bound to other assignments")
+                return self._resume(existing)
+            issue = self.jira.read(s["key"])
+            if any(q["impact"] == "material" for q in issue["questions"]):
+                # Keep the original scope decision available once the PM resolves it.
+                for q in issue["questions"]:
+                    self._question(s, q)
+                self.store.save(s)
+                raise ValueError("product continuation blocked by inconsistent issue evidence")
+            saved = s.get("saved") or self._handoff(s)
+            s.update(saved=saved, status="frozen")
+            self.store.save(s)
+            product = self._new(product_id, "product", issue, assignments, handoff=saved)
+            return self._drive(product)
+
+    def _step(self, s, node):
+        s["turn"] += 1
+        if s["turn"] > 240:
+            pause(s, "step_budget", node)
+            return
+        try:
+            if node in ROLES:
+                self._role(s, node)
+            elif node == "apply":
+                self._apply(s)
+            elif node == "unit":
+                check = self._check_repo(s)
+                s["checked"] = check
+                if not check["passed"]:
+                    s["feedback"] = {"failed_check": check}
+                    pause(s, "unit_failed", "executor", check)
+                elif s["parent"]:
+                    s.update(status="ready", next=END)
+                else:
+                    move(s, "publish")
+            elif node == "delegate":
+                self._delegate(s)
+            elif node == "integrate":
+                self._integrate(s)
+            elif node == "publish":
+                self._publish(s)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError) as exc:
+            # Do not leak external response bodies or worker prompts into diagnostics.
+            pause(s, "operation_failed", node, type(exc).__name__)
+        self.store.event(s, node, s.get("reason") or s["next"], f"checkpoint/{s['id']}/{node}")
+
+    def _request(self, s, role, schema):
+        context = {a["repo"]: self.context.select(role, a["repo"], a) for a in s["assignments"]}
+        return dict(
+            role=role,
+            instruction=ROLES[role],
+            scope=s["kind"],
+            issue=s["issue"],
+            assignments=s["assignments"],
+            candidate=s.get("sha"),
+            plan=s.get("plan"),
+            contract=s.get("contract"),
+            feedback=s.get("feedback"),
+            repairs=s["repairs"],
+            context=context,
+            baseline=s.get("base"),
+            prior=s["history"][-8:],
+            role_attempt=1 + sum(h["role"] == role for h in s["history"]),
+            questions=s["questions"],
+            handoff=s.get("handoff"),
+            schema=schema.json_schema(),
+        )
+
+    def _role(self, s, role):
+        if not self._fresh(s):
+            return
+        schema = PRODUCT_PLAN if role == "planner" and s["kind"] == "product" else RESPONSES[role]
+        request = self._request(s, role, schema)
+        with ExitStack() as stack:
+            if s["kind"] == "repository":
+                cwd = stack.enter_context(self._repo(s).checkout(s["sha"]))
+                request["changed_paths"] = git(
+                    cwd, "diff", "--name-only", s["base"], s["sha"]
+                ).splitlines()
+            else:
+                import tempfile
+
+                cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            for attempt in range(3):
+                try:
+                    out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                    break
+                except (ValidationError, json.JSONDecodeError, KeyError):
+                    self.store.event(s, role, "invalid_result", f"schema/{role}/{attempt + 1}")
+                    request["validation_feedback"] = (
+                        "The previous result did not match the supplied role schema."
+                    )
+            else:
+                pause(s, "invalid_result", role)
+                return
+        verdict = out["verdict"]
+        if verdict == "needs_human":
+            pause(s, "developer_decision", role, out["reason"])
+        elif verdict == "clarify":
+            q = out["question"]
+            if q["criterion"] not in s["issue"]["criteria"]:
+                raise ValueError("unknown question criterion")
+            if q in s["questions"] and q["impact"] == "minor":
+                pause(s, "repeated_question", role, q)
+                return
+            self._question(s, q)
+            if q["impact"] == "material":
+                s["blocked_criterion"] = [
+                    q["criterion"],
+                    self._criterion_evidence(s["issue"], q["criterion"]),
+                ]
+                pause(s, "worker_clarification", role, q)
+        elif verdict == "external":
+            pause(
+                s,
+                "scope_decision"
+                if not s["parent"] and s["kind"] == "repository"
+                else "assignment_decision",
+                role,
+                out,
+            )
+        elif role == "planner":
+            if s["revised"] and s.get("failed_plan") == digest(out):
+                s["feedback"] = "The reproduced defect requires a different implementation plan."
+                pause(s, "unchanged_repair_plan", "planner", s["revised"])
+                return
+            s["plan"] = {**out, "revision": digest(out)}
+            move(s, "plan_evaluator")
+        elif role == "plan_evaluator":
+            s["feedback"] = out["reason"]
+            if verdict == "revise":
+                move(s, "planner")
+            elif s["kind"] == "product":
+                s["contract"] = s["plan"]
+                move(s, "delegate")
+            else:
+                saved = s.get("handoff") or {}
+                reusable = (
+                    saved.get("completed_executor")
+                    and saved.get("sha") == s["sha"]
+                    and saved.get("issue") == s["issue"]["fingerprint"]
+                    and saved.get("checks", {}).get("passed")
+                    and saved.get("assignment") == s["assignments"][0]
+                    and not s.get("adopted")
+                )
+                s["adopted"] = True
+                move(s, "reviewer" if reusable else "executor")
+        elif role in MUTATORS:
+            # Save the exact validated edits before touching a Git ref.
+            s["pending"] = dict(
+                role=role,
+                edits=out["edits"],
+                evidence=out["evidence"],
+                op=digest([s["id"], s["turn"], s["sha"], out])[:24],
+            )
+            move(s, "apply")
+        elif role == "reviewer":
+            self._review(s, out)
+        elif role == "requirements":
+            if verdict == "plan_gap":
+                s["feedback"] = out
+                move(s, "planner")
+            elif set(out["evidence"]) != set(s["assignments"][0]["criteria"]) or verdict == "gap":
+                s["feedback"] = out
+                move(s, "executor")
+            elif s.get("tests_at") != s["sha"]:
+                move(s, "test_writer")
+            elif s.get("polished_at") != s["sha"]:
+                move(s, "polisher")
+            else:
+                move(s, "unit")
+        s["history"].append(
+            {
+                "role": role,
+                "verdict": verdict,
+                "sha": s.get("sha"),
+                "result": {k: v for k, v in out.items() if k != "edits"},
+            }
+        )
+
+    def _apply(self, s):
+        p = s["pending"]
+        before = s["sha"]
+        s["sha"] = self._repo(s).apply(s["branch"], before, p["edits"], p["op"])
+        if p["role"] == "executor":
+            if s["targets"] and s["sha"] == before:
+                pause(s, "repair_no_change", "executor", s["targets"])
+                del s["pending"]
+                return
+            for finding in s["targets"]:
+                s["repairs"][finding]["attempts"].append(
+                    {"from": before, "to": s["sha"], "plan": s["plan"]["revision"]}
+                )
+            s.update(targets=[], executed_at=s["sha"])
+            move(s, "reviewer")
+        elif p["role"] == "test_writer":
+            s["tests_at"] = s["sha"]
+            move(s, "reviewer" if before != s["sha"] else "polisher")
+        else:
+            s["polished_at"] = s["sha"]
+            move(s, "reviewer" if before != s["sha"] else "unit")
+        del s["pending"]
+
+    def _review(self, s, result):
+        blocking = [f for f in result["findings"] if f["severity"] == "blocking"]
+        if not blocking:
+            s.update(targets=[], revised=[], repairs={})
+            move(s, "requirements")
+            return
+        ids = [f["id"] for f in blocking]
+        s["repairs"] = {i: record for i, record in s["repairs"].items() if i in ids}
+        for f in blocking:
+            record = s["repairs"].setdefault(f["id"], {"attempts": [], "observations": []})
+            record["observations"].append({"sha": s["sha"], **f})
+        persistent = set(ids).intersection(s["revised"])
+        if persistent:
+            pause(s, "persistent_finding", "planner", sorted(persistent))
+            return
+        repeated = [i for i in ids if len(s["repairs"][i]["attempts"]) >= 2]
+        if repeated:
+            s["failed_plan"] = s["plan"]["revision"]
+        s.update(targets=ids, feedback=blocking, revised=repeated)
+        move(s, "planner" if repeated else "executor")
+
+    def _delegate(self, s):
+        if not self._fresh(s):
+            return
+        idx = s["assignment_index"]
+        if idx == len(s["assignments"]):
+            move(s, "integrate")
+            return
+        a = s["assignments"][idx]
+        child_id = s["id"] + "~repo~" + a["repo"]
+        child = self.store.load(child_id)
+        if child is None:
+            saved = s.get("handoff") or {}
+            child = self._new(
+                child_id,
+                "repository",
+                s["issue"],
+                [a],
+                parent=s["id"],
+                handoff=saved if saved.get("repo") == a["repo"] else None,
+            )
+            child["contract"] = s["contract"]
+            self.store.save(child)
+        if child.get("blocked_criterion"):
+            criterion, previous = child["blocked_criterion"]
+            if previous == self._criterion_evidence(s["issue"], criterion):
+                pause(s, "worker_clarification", "delegate", child["id"])
+                return
+            del child["blocked_criterion"]
+        if (
+            child["issue"]["fingerprint"] != s["issue"]["fingerprint"]
+            or child.get("contract") != s["contract"]
+        ):
+            child.update(
+                status="running",
+                reason=None,
+                next="planner",
+                issue=s["issue"],
+                contract=s["contract"],
+                checked={},
+                targets=[],
+                repairs={},
+                revised=[],
+            )
+            child.pop("tests_at", None)
+            child.pop("polished_at", None)
+        child = self._resume(child)
+        s["children"][a["repo"]] = child_id
+        if child["status"] != "ready":
+            pause(s, child.get("reason") or "child_paused", "delegate", child["id"])
+            return
+        s["assignment_index"] += 1
+
+    @staticmethod
+    def _command(argv, cwd, env):
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            raise ValueError("check profile requires a command argument array")
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env,
+                timeout=120,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return result.returncode
+        except subprocess.TimeoutExpired:
+            return 124
+
+    def _check_repo(self, s):
+        repo = self._repo(s)
+        cfg = self.profile["repos"][s["repo"]]
+        with repo.checkout(s["sha"]) as path:
+            sha = git(path, "rev-parse", "HEAD")
+            code = self._command(cfg["unit"], path, dict(os.environ))
+            clean = not git(path, "status", "--porcelain", "--untracked-files=no")
+            passed = code == 0 and clean and sha == git(path, "rev-parse", "HEAD")
+            self.store.event(s, "unit", "passed" if passed else "failed", "check/unit")
+            return dict(
+                name="unit",
+                sha=sha,
+                exit=code,
+                passed=passed,
+                dependency=cfg.get("unit_dependency", "isolated"),
+            )
+
+    def _members(self, s):
+        if s["kind"] == "repository":
+            return [s]
+        return [self.status(s["children"][a["repo"]]) for a in s["assignments"]]
+
+    def _integrate(self, s):
+        if not self._fresh(s):
+            return
+        cfg = self.profile["integration"]
+        with ExitStack() as stack:
+            trees, revisions = {}, {}
+            for child in self._members(s):
+                name = child["repo"]
+                repo = self._repo(child)
+                if (
+                    not child["checked"]["passed"]
+                    or child["checked"]["sha"] != child["sha"]
+                    or ref(repo.path, child["branch"]) != child["sha"]
+                ):
+                    raise ValueError("stale repository verdict")
+                path = stack.enter_context(repo.checkout(child["sha"]))
+                trees[name], revisions[name] = str(path), git(path, "rev-parse", "HEAD")
+            env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees))
+            code = self._command(cfg["argv"], trees[cfg["cwd"]], env)
+            clean = all(
+                not git(path, "status", "--porcelain", "--untracked-files=no")
+                and git(path, "rev-parse", "HEAD") == revisions[name]
+                for name, path in trees.items()
+            )
+            passed = code == 0 and clean
+            s["checked"] = dict(name="integration", revisions=revisions, exit=code, passed=passed)
+            self.store.event(s, "integration", "passed" if passed else "failed", "check/integration")
+            if passed:
+                move(s, "publish")
+            else:
+                pause(s, "integration_failed", "integrate", s["checked"])
+
+    def _publish(self, s):
+        if not self._fresh(s):
+            return
+        members = self._members(s)
+        revisions = {c["repo"]: c["sha"] for c in members}
+        if s["kind"] == "product" and (
+            not s["checked"].get("passed") or s["checked"].get("revisions") != revisions
+        ):
+            raise ValueError("missing integration evidence for candidate set")
+        for c in members:
+            repo = self._repo(c)
+            if (
+                c["checked"].get("sha") != c["sha"]
+                or not c["checked"].get("passed")
+                or ref(repo.path, c["branch"]) != c["sha"]
+            ):
+                raise ValueError("missing exact-head evidence")
+        for c in members:
+            if c["sha"] == c["base"]:
+                continue
+            result = self.delivery.publish(c["repo"], c["branch"], c["sha"], self._repo(c).path)
+            if (
+                result["state"] != "open"
+                or result["draft"] is not False
+                or result["sha"] != c["sha"]
+                or result["branch"] != c["branch"]
+                or not result["url"]
+            ):
+                raise ValueError("publication does not match verified candidate")
+            s["publications"][c["repo"]] = result
+            self.store.save(s)
+        s.update(status="done", next=END)

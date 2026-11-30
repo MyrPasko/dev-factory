@@ -1,0 +1,47 @@
+# Stage 2 skeleton and verification
+
+## Run and recover
+
+The controller takes an issue key and authorized assignments. The fixture launcher reads assignments and repository settings from the directory created by `init`. Each invocation opens the same local SQLite store. The CLI runs in the foreground. Another process can inspect status or resume an interrupted run after the writer exits.
+
+```sh
+single=$(mktemp -d)
+python -m devfactory.cli "$single" init
+python -m devfactory.cli "$single" start DEMO-1 --repo web --id single
+python -m devfactory.cli "$single" status single
+```
+
+The CLI returns 0 for a completed run and 2 for a pause. After an external dependency is discovered, the operator can use `freeze` or `continue-product` with the same directory and run ID. Freeze records the task SHA, branch, unit outcome, completed work, remaining dependency and verified publication receipt where there are changes. A later product invocation can adopt that SHA. Resume after a PM clarification rereads the issue. A material question holds the whole product until the relevant evidence changes and passes reconciliation.
+
+## Verified components
+
+| Component | Implementation and evidence |
+| --- | --- |
+| Controller | [Repository and product graphs](../devfactory/controller.py). Product planning and independent evaluation establish a shared contract. Authorized assignments run sequentially. Integration joins their exact candidate revisions. |
+| Role instructions | [Schemas and instructions](../devfactory/contracts.py). Each worker receives an assignment, issue evidence, applicable local rules with source revisions, role schema and candidate context. Invalid responses have a three-attempt limit. Each CLI call starts an independent session. |
+| Repair policy | Blocking finding IDs retain reproductions, plan revisions and repair SHAs. Two completed unsuccessful repairs trigger a revised plan and independent approval. Another reproduction after revised implementation pauses the run. Test or polish edits invalidate candidate evidence. |
+| Input and publication | [Fixture ports and isolated Git operations](../devfactory/adapters.py). The fixture distinguishes active PM answers from superseded comments. Open non-draft PR receipts use simulated URLs. The source checkouts stay clean. |
+| Service-facing adapters | [Jira v3 and GitHub adapters](../devfactory/services.py). Jira includes a site-bound HTTPS transport and accepts designated PM IDs, criteria field and assessment worker. It reads comment pages and reconciles structured comment writes. GitHub uses Git and the authenticated gh CLI to verify the pushed SHA, PR head, state and CI snapshot. Their protocol tests use doubles. |
+| Runtime | [Claude CLI adapter](../devfactory/workers.py). Workers inspect detached checkouts and return validated text-file edits. The host applies edits and runs configured command arrays. The baseline worker profile enables read tools and schema output, disables hooks and uses safe mode. Target skills, managed policies and MCP compatibility require separate verification. |
+| Checkpoints | [Local store](../devfactory/store.py). The graph checkpoints the next node and its inputs in SQLite. A file lock serializes writers. Accepted edits are persisted before Git mutation. A replay reconciles the operation against its commit and parent. Publication reconciles by branch and head. |
+| Fixture configuration | [Synthetic product and scripted responses](../devfactory/fixture.py). Generated profiles include branch patterns by issue type, per-repository commands, role-specific context and a product integration command. The checked-in consumer and service behavior are exercised together by the separate API test suite. |
+
+Record the controller checkout with `git rev-parse HEAD`. Each saved run also contains a version fingerprint covering the controller source, role instructions and profile. Changing that fingerprint prevents resuming the previous graph. The generated fixture contains the actual issue records and worker script. The private SQLite checkpoints include issue and role data. The diagnostic events table keeps only identifiers, revisions, transitions and local evidence references.
+
+## Transport and worker checks
+
+Run the same commands from the [installed checkout](../README.md#run-the-skeleton).
+
+```sh
+python -m unittest discover -s tests -v
+python -m unittest discover -s tests -p test_transport.py -v
+python -m devfactory.smoke
+```
+
+The transport suite starts fresh controller and CLI-double processes with deliberately enabled parent tracing settings. A positive control verifies the socket monitor can detect an attempted connection. It then exercises repository success, product success, a failed unit check and process shutdown. A separate test uses an HTTP receiver on loopback and reports a skip if the OS denies binding. The worker smoke uses a real authenticated Claude session, a disposable checkout and a scoped file edit. It observes the configured loopback trace receiver while allowing the model request.
+
+## Observed baseline and pilot boundary
+
+The local verification used Python 3.12.14, LangGraph 1.2.11, Pydantic 2.13.5 and LangSmith 0.12.1. The suite exercised plan rejection, advisory and blocking reviews, two repairs and replanning, interruption recovery, role-specific context, material and minor questions, product continuation, exact-revision integration and partial publication. The socket monitor recorded zero Python connection attempts through worker shutdown. The separate HTTP receiver test encountered an OS permission denial when binding loopback.
+
+Claude Code 2.1.326 was present. Its authentication status reported a signed-out runner, so the real-worker probe stopped before making a model request. No live issue, service checkout or hosted fixture PR was involved. The next pilot gate is an authenticated smoke with transport observation, followed by verification of the intended site's Jira mapping, branch rules, context, worker customizations and check commands. The interactive launcher and real knowledge sources remain separate work.

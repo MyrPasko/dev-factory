@@ -1,0 +1,58 @@
+import fcntl
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+
+class Store:
+    """State, accepted external effects and minimal diagnostics have separate tables."""
+
+    def __init__(self, directory):
+        self.root = Path(directory).resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        file = self.root / "runs.sqlite"
+        file.touch(mode=0o600, exist_ok=True)
+        self.db = sqlite3.connect(file, isolation_level=None)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS effects(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
+            CREATE TABLE IF NOT EXISTS events(run TEXT, repo TEXT, sha TEXT, step TEXT,
+                                              outcome TEXT, attempt INTEGER, version TEXT, evidence TEXT);
+        """)
+
+    @contextmanager
+    def exclusive(self):
+        with (self.root / "run.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def load(self, run):
+        row = self.db.execute("SELECT body FROM runs WHERE id=?", (run,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save(self, state):
+        self.db.execute(
+            "INSERT OR REPLACE INTO runs VALUES(?,?)", (state["id"], json.dumps(state, sort_keys=True))
+        )
+
+    def effect(self, kind, identity, body, replace=False):
+        sql = "REPLACE" if replace else "IGNORE"
+        self.db.execute(
+            f"INSERT OR {sql} INTO effects VALUES(?,?,?)", (kind, identity, json.dumps(body))
+        )
+
+    def event(self, state, step, outcome, evidence=""):
+        self.db.execute(
+            "INSERT INTO events VALUES(?,?,?,?,?,?,?,?)",
+            (
+                state["id"],
+                state.get("repo"),
+                state.get("sha"),
+                step,
+                outcome,
+                state["turn"],
+                state["version"],
+                evidence,
+            ),
+        )

@@ -1,36 +1,55 @@
 # Dev Factory
 
-Dev Factory is a personal project for coordinating agent-assisted software
-development across one or more repositories. The intended workflow connects issue
-intake, planning, implementation, independent review, testing and pull request
-delivery.
-
-The canonical repository is [MyrPasko/dev-factory](https://github.com/MyrPasko/dev-factory).
+Dev Factory runs the development stage of an issue through planning, implementation,
+independent review, requirements evaluation, engineering checks and PR delivery.
+The [canonical repository](https://github.com/MyrPasko/dev-factory) contains the controller.
 
 ## Project status
 
-As of 30 November 2026, this repository contains documentation and collaboration
-rules. Implementation has not started: there is no controller, launcher, worker
-adapter, package manifest, application test suite or CI workflow.
+The first skeleton implements repository and product LangGraph workflows with
+local SQLite checkpoints, seven worker roles and revision-bound delivery.
+The product workflow gives each assignment to the same repository graph used
+for standalone work. Its integration gate runs against detached checkouts of
+the exact candidate commits.
 
-The next implementation milestone is a workflow skeleton verified with synthetic
-issues, scripted worker responses and disposable repositories. Live integrations
-and a real issue run need their own verification after that baseline exists.
+The repeatable baseline uses synthetic Jira records, scripted workers, real
+disposable Git repositories and simulated PRs. The Claude Code adapter and
+service-facing Jira and GitHub adapters are included. An authenticated worker
+smoke and target-specific service verification remain pilot prerequisites.
+
+## Run the skeleton
+
+Requires Python 3.11 or newer and Git. From the checkout root:
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+python -m unittest discover -s tests -v
+```
+
+Run a disposable product through both service repositories and the API test
+repository. The final JSON lists the tested commits and simulated PRs.
+
+```sh
+demo=$(mktemp -d)
+python -m devfactory.cli "$demo" init
+python -m devfactory.cli "$demo" start DEMO-1 --product --id demo
+python -m devfactory.cli "$demo" status demo
+```
 
 ## Documentation
 
 | Task | Start here |
 | --- | --- |
+| Understand the implemented graph, run checks or assess pilot readiness | [Skeleton and verification](docs/skeleton.md) |
 | Set up a checkout, change files or deliver a PR | [Contributing](CONTRIBUTING.md) |
 | Work as a coding agent | [Agent instructions](AGENTS.md) |
-| Design or implement the workflow skeleton | [Workflow design](docs/design.md) |
-
-The design describes intended behavior. Executable code and verified checks will
-establish implemented capabilities as they are added.
+| Understand the broader intended workflow | [Workflow design](docs/design.md) |
 
 ## Public repository boundary
 
-Review every proposed commit for secrets, customer data and company-confidential
-material. Local planning, diagnostics and scratch files belong outside the public
-source tree. The repository's [ignore rules](.gitignore) exclude the local artifact
-directories used by this workspace; staged changes still require inspection.
+Use synthetic fixtures in public tests. Keep operator profiles, source
+snapshots, issue records, candidate checkouts and local diagnostics outside
+Git and synced folders. The [ignore rules](.gitignore) cover workspace scratch
+directories. Review staged changes before publication.

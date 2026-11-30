@@ -1,0 +1,155 @@
+"""Self-contained synthetic issue, repositories, check programs and scripted workers."""
+
+import json
+import sys
+from pathlib import Path
+
+from .adapters import git
+
+
+class ScriptedWorker:
+    def __init__(self, scripts):
+        self.scripts = scripts
+
+    def run(self, role, request, checkout):
+        scope = "product" if request["scope"] == "product" else request["assignments"][0]["repo"]
+        values = self.scripts.get(scope, {}).get(role)
+        if values:
+            attempt = request["role_attempt"] - 1
+            return values[min(attempt, len(values) - 1)]
+        if role == "planner":
+            contract = (
+                {"contract": "The API returns an object with an items array of strings."}
+                if scope == "product"
+                else {}
+            )
+            step = "Expose and consume the items field. Run the assigned checks."
+            if request["repairs"]:
+                step = "Reproduce the reported case first. Correct the input mapping and rerun the original reproduction."
+            return {
+                **contract,
+                "verdict": "propose",
+                "steps": [step],
+                "evidence": ["AC1", "contract: items is a list"],
+            }
+        if role == "plan_evaluator":
+            return {"verdict": "accept", "reason": "The steps cover AC1 and the shared contract."}
+        if role == "reviewer":
+            return {"verdict": "pass", "findings": []}
+        if role == "requirements":
+            return {"verdict": "covered", "evidence": {"AC1": "candidate source and assigned check"}}
+        return {"verdict": "complete", "edits": [], "evidence": ["Reviewed assigned files."]}
+
+
+BASE = {
+    "web": {
+        "view.py": "def render(payload):\n    return []\n",
+        "check.py": "from view import render\nassert render({'items': ['one']}) == ['one']\n",
+    },
+    "api": {
+        "service.py": "def response():\n    return {}\n",
+        "check.py": "from service import response\nassert response() == {'items': ['one']}\n",
+    },
+    "api-tests": {
+        "suite.py": "raise SystemExit(1)\n",
+        "check.py": "import ast\nfrom pathlib import Path\nast.parse(Path('suite.py').read_text())\n",
+    },
+}
+EDITS = {
+    "web": ("view.py", "def render(payload):\n    return payload['items']\n"),
+    "api": ("service.py", "def response():\n    return {'items': ['one']}\n"),
+    "api-tests": (
+        "suite.py",
+        """import json
+import os
+import runpy
+from pathlib import Path
+
+trees = {k: Path(v) for k, v in json.loads(os.environ["DEV_FACTORY_TREES"]).items()}
+response = runpy.run_path(str(trees["api"] / "service.py"))["response"]
+render = runpy.run_path(str(trees["web"] / "view.py"))["render"]
+assert render(response()) == ["one"]
+""",
+    ),
+}
+
+
+def make_fixture(directory):
+    root = Path(directory).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if any(root.iterdir()):
+        raise ValueError("fixture destination must be empty")
+    profile = {
+        "repos": {},
+        "context": [],
+        "integration": {"cwd": "api-tests", "argv": [sys.executable, "-B", "suite.py"]},
+    }
+    scripts, assignments = {}, []
+    for name, files in BASE.items():
+        seed, remote = root / name, root / (name + ".git")
+        seed.mkdir()
+        git(seed, "init", "-q", "-b", "main")
+        for path, contents in files.items():
+            (seed / path).write_text(contents)
+        git(seed, "add", ".")
+        git(
+            seed,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "synthetic baseline",
+        )
+        git(root, "clone", "--bare", "--no-local", seed, remote)
+        profile["repos"][name] = {
+            "source": str(seed),
+            "remote": str(remote),
+            "base": "main",
+            "branches": {"Story": "feature/{issue}", "Bug": "bugfix/{issue}"},
+            "unit": [sys.executable, "-B", "check.py"],
+        }
+        profile["context"].extend(
+            [
+                {"repo": name, "source": f"{name}/conventions", "text": f"Use the {name} conventions."},
+                {
+                    "repo": name,
+                    "roles": ["reviewer"],
+                    "source": f"{name}/regression",
+                    "text": "Check the empty list.",
+                },
+            ]
+        )
+        path, content = EDITS[name]
+        role = "test_writer" if name == "api-tests" else "executor"
+        scripts[name] = {
+            role: [
+                {
+                    "verdict": "complete",
+                    "edits": [{"path": path, "content": content}],
+                    "evidence": [path],
+                }
+            ]
+        }
+        assignments.append(
+            {"repo": name, "criteria": ["AC1"], "task": f"Implement the {name} part of AC1."}
+        )
+    issue = {
+        "type": "Story",
+        "revision": "1",
+        "description": "Show the service items in the list.",
+        "criteria": {"AC1": "Display each item."},
+        "pm_ids": ["owner"],
+        "comments": [],
+    }
+    for name, obj in {
+        "profile": profile,
+        "scripts": scripts,
+        "issues": {"DEMO-1": issue},
+        "assignments": assignments,
+    }.items():
+        (root / (name + ".json")).write_text(json.dumps(obj, indent=2) + "\n")
+    return root
