@@ -1,0 +1,91 @@
+"""Shared contracts bind planned behavior, participants and observations to pinned evidence."""
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, TypeAdapter
+
+from .contracts import Assignment, Clarification, Dependency, Identifier, Model, Plan, Stop, Text
+
+
+class Source(Model):
+    repo: Identifier
+    sha: Text
+    path: Text
+    quote: Text
+    kind: Literal["code", "test"]
+
+
+class Clause(Model):
+    criterion: Identifier
+    behavior: Text
+    existing: bool
+    producer: Identifier
+    intermediaries: list[Identifier]
+    consumers: list[Identifier]
+    actions: dict[Identifier, Literal["change", "verify", "read", "undecided"]]
+    observations: list[Text] = Field(min_length=1)
+    sources: list[Source]
+
+
+class SharedPlan(Plan):
+    contract: Text
+    clauses: list[Clause] = Field(min_length=1)
+    assignments: list[Assignment] = Field(min_length=1)
+    affected: list[Identifier]
+
+
+class Evaluation(Model):
+    verdict: Literal["accept", "revise"]
+    reason: Text
+    sources: list[Source] = Field(min_length=1)
+    consequences: Text
+    corrections: list[Text]
+
+
+PROPOSAL = TypeAdapter(SharedPlan | Clarification | Dependency | Stop)
+EVALUATION = TypeAdapter(Evaluation | Clarification | Stop)
+
+
+def source_errors(refs, sources, directory):
+    errors = []
+    for ref in refs:
+        repo, path = ref["repo"], ref["path"]
+        member = sources.get(repo)
+        if not member or member["sha"] != ref["sha"]:
+            errors.append(f"Unpinned source {repo}:{path}")
+            continue
+        root = (Path(directory) / repo).resolve()
+        file = (root / path).resolve()
+        if not file.is_relative_to(root) or not file.is_file() or ref["quote"] not in file.read_text():
+            errors.append(f"Unsupported citation {repo}@{ref['sha']}:{path}")
+    return errors
+
+
+def contract_errors(plan, issue, sources, directory, previous=None):
+    errors = []
+    clauses = plan["clauses"]
+    if {c["criterion"] for c in clauses} != set(issue["criteria"]):
+        errors.append("Cover each prepared criterion.")
+    assigned = {a["repo"]: a for a in plan["assignments"]}
+    if len(assigned) != len(plan["assignments"]) or not assigned.keys() <= sources.keys():
+        errors.append("Assign each authorized repository once.")
+    for name, a in assigned.items():
+        if sources.get(name, {}).get("access") != "write" or not set(a["criteria"]) <= issue["criteria"].keys():
+            errors.append(f"Invalid authorization or criteria for {name}.")
+    for c in clauses:
+        parties = {c["producer"], *c["intermediaries"], *c["consumers"]}
+        if not parties <= c["actions"].keys() or not c["actions"].keys() <= sources.keys():
+            errors.append(f"Resolve every party for {c['criterion']}.")
+        for repo, action in c["actions"].items():
+            if action == "undecided" or (action == "change" and c["criterion"] not in assigned.get(repo, {}).get("criteria", [])):
+                errors.append(f"Resolve {repo}'s assignment for {c['criterion']}.")
+        if c["existing"] and {r["kind"] for r in c["sources"]} != {"code", "test"}:
+            errors.append(f"Cite code and tests for existing {c['criterion']}.")
+        errors.extend(source_errors(c["sources"], sources, directory))
+    if previous:
+        changed = [c for c in clauses if c not in previous.get("clauses", [])]
+        for c in changed:
+            if not {c["producer"], *c["intermediaries"], *c["consumers"]} <= set(plan["affected"]):
+                errors.append(f"Trace affected participants for {c['criterion']}.")
+    return errors
