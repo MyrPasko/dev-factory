@@ -6,10 +6,11 @@ import json
 import subprocess
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Protocol
 
-from .contracts import Question, digest
+from .contracts import Delete, Question, digest
+from .edits import validate_batch
 
 
 class Jira(Protocol):
@@ -126,6 +127,20 @@ class GitRepo:
             raise ValueError("existing task branch has a different revision")
         return sha
 
+    def baseline_text(self, base, paths):
+        blobs = {}
+        for name in paths:
+            row = git(self.path, "--literal-pathspecs", "ls-tree", "-z", base, "--", name)
+            entry, _, exact = row.partition("\t")
+            if exact.rstrip("\0") != name or not entry.startswith(("100644 blob ", "100755 blob ")):
+                continue
+            raw = subprocess.check_output(["git", "-C", self.path, "cat-file", "blob", entry.split()[-1]])
+            try:
+                blobs[name] = raw.decode()
+            except UnicodeDecodeError:
+                continue
+        return blobs
+
     def apply(self, branch, base, edits, operation):
         tip = ref(self.path, branch)
         message = "Dev Factory change " + operation
@@ -136,21 +151,15 @@ class GitRepo:
         if not edits:
             return base
         with self.checkout(base) as path:
-            for edit in edits:
-                rel = PurePosixPath(edit["path"])
-                dest = path / rel
-                if (
-                    not rel.parts
-                    or rel.is_absolute()
-                    or ".." in rel.parts
-                    or any(part.casefold() == ".git" for part in rel.parts)
-                    or dest.resolve() != dest
-                    or dest.is_symlink()
-                ):
-                    raise ValueError("invalid edit path or symbolic link")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(edit["content"])
-                git(path, "add", "--", rel)
+            entries = git(path, "ls-files", "--stage", "-z").split("\0")
+            index = {row.split("\t", 1)[1]: row.split(" ", 1)[0] for row in entries if row}
+            for dest, edit in validate_batch(path, edits, index):
+                if isinstance(edit, Delete):
+                    dest.unlink()
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(edit.content.encode())
+                git(path, "--literal-pathspecs", "add", "--", edit.path)
             if not git(path, "diff", "--cached", "--name-only"):
                 return base
             git(
@@ -166,7 +175,8 @@ class GitRepo:
                 message,
             )
             revision = git(path, "rev-parse", "HEAD")
-            git(self.path, "fetch", "--quiet", path, f"{revision}:refs/heads/{branch}")
+            git(self.path, "fetch", "--quiet", "--no-tags", path, revision)
+            git(self.path, "update-ref", "refs/heads/" + branch, revision, base)
             return revision
 
 

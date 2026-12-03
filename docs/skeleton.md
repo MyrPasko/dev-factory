@@ -72,3 +72,7 @@ Preparation fetches upstream branches and tags atomically into a private bare re
 Prepared product stories use structured clauses for each criterion, observable outcomes, the producer, intermediaries, consumers, their dispositions and authorized assignments. Both planning roles receive their own detached views of the same pinned code and tests. The evaluator supplies independent source quotations, consumer consequences and corrections. Missing decisions, unauthorized edits and unsupported citations send the plan back before delegation.
 
 On a new attempt, `start --reuse-from RUN` offers an earlier candidate to the repository code reviewer. Adoption requires compatible base, local assignment and contract inputs. An independent repository run can still pause for an operator scope decision.
+
+## Atomic text edits
+
+Each mutating role submits complete UTF-8 contents or an explicit deletion such as `{"op":"delete","path":"old/helper.py"}`. The controller validates the entire batch against the expected candidate, commits once and advances its private branch with a compare-and-swap. A rejected batch retains the candidate and names the offending path. Resume returns to the proposing role with pinned baseline text for repair. Its checkpoint records committed operations and exact deleted paths.
