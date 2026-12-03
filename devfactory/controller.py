@@ -18,7 +18,7 @@ from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .edits import InvalidBatch
-from . import planning, delegation
+from . import planning, delegation, repository_gate
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -443,9 +443,22 @@ class Controller:
             elif node == "unit":
                 check = self._check_repo(s)
                 s["checked"] = check
+                s.setdefault("gate_history", []).append(check)
                 if not check["passed"]:
                     s["feedback"] = {"failed_check": check}
-                    pause(s, "unit_failed", "executor", check)
+                    outcome = check.get("outcome")
+                    if outcome == "environment":
+                        pause(s, "gate_environment", "unit", check)
+                    elif outcome == "code":
+                        s["gate_repair"] = True
+                        move(s, "executor")
+                    elif outcome == "unrelated_flaky" and s["sha"] not in s.get("flaky_retries", []):
+                        s.setdefault("flaky_retries", []).append(s["sha"])
+                        move(s, "unit")
+                    elif outcome:
+                        pause(s, "gate_operator", "unit", check)
+                    else:
+                        pause(s, "unit_failed", "executor", check)
                 else:
                     for session in s.get("sessions", {}).values():
                         session["closed"] = True
@@ -527,7 +540,8 @@ class Controller:
             request["compatible"] = offered["base"] == s["base"] and offered.get("inputs") == binding
             request["candidate"] = offered["sha"]
         if role == "reviewer":
-            request["scheduled_checks"] = "The repository gate runs unit, lint and type checks after final polish."
+            cfg = self.profile["repos"][s["repo"]]
+            request["scheduled_checks"] = ["vitest", "typecheck", "lint"] if "web_gate" in cfg else ["unit"]
             request["polish_change"] = s.get("polish_change")
         session = self._session(s, role)
         product_planner = s["kind"] == "product" and role == "planner"
@@ -729,7 +743,8 @@ class Controller:
             "deleted": [edit["path"] for edit in p["edits"] if edit.get("op") == "delete"],
         }
         if p["role"] == "executor":
-            if s["targets"] and s["sha"] == before:
+            fixing_gate = s.pop("gate_repair", False)
+            if (s["targets"] or fixing_gate) and s["sha"] == before:
                 pause(s, "repair_no_change", "executor", s["targets"])
                 del s["pending"]
                 return
@@ -866,10 +881,16 @@ class Controller:
     def _check_repo(self, s):
         repo = self._repo(s)
         cfg = self.profile["repos"][s["repo"]]
+        if "web_gate" in cfg:
+            check = repository_gate.run_gate(self, s, repo, cfg["web_gate"])
+            self.store.event(s, "unit", "passed" if check["passed"] else "failed", "check/repository")
+            return check
         with repo.checkout(s["sha"]) as path:
             sha = git(path, "rev-parse", "HEAD")
             with self._operation(s, "command", "unit", "repository gate", sha=sha) as call:
-                code = self._command(cfg["unit"], path, dict(os.environ))
+                measured = repository_gate.measure(cfg["unit"], path, dict(os.environ), cfg.get("timeout", 120))
+                code = measured["exit"]
+                call["peak_rss_bytes"] = measured["peak_rss_bytes"]
                 call["exit"] = code
                 call["outcome"] = "passed" if code == 0 else "failed"
             clean = not git(path, "status", "--porcelain", "--untracked-files=no")
@@ -881,6 +902,7 @@ class Controller:
                 exit=code,
                 passed=passed,
                 dependency=cfg.get("unit_dependency", "isolated"),
+                commands=[{**measured, "name": "unit", "argv": cfg["unit"]}],
             )
 
     def _members(self, s):
