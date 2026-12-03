@@ -107,6 +107,18 @@ class GitRepo:
             git(path, "checkout", "--quiet", "--detach", sha)
             yield path
 
+    def session_checkout(self, directory, sha):
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        if not directory.exists():
+            with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+                stage = Path(tmp) / "tree"
+                git(tmp, "clone", "--quiet", "--no-local", "--no-checkout", self.path, stage)
+                stage.rename(directory)
+        git(directory, "fetch", "--quiet", "--no-tags", self.path, sha)
+        git(directory, "checkout", "--quiet", "--force", "--detach", sha)
+        git(directory, "clean", "-fdx")
+        return directory
+
     def start(self, branch, sha):
         git(self.path, "check-ref-format", "refs/heads/" + branch)
         if not ref(self.path, branch):

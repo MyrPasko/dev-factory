@@ -7,11 +7,17 @@ from .privacy import local_environment
 
 
 class ClaudeWorker:
-    """One stateless, read-only CLI session per role. The host applies validated edits."""
+    """Run scoped Claude sessions. The host applies validated edits."""
 
     def __init__(self, executable="claude", timeout=180):
         self.executable = executable
         self.timeout = timeout
+
+    @staticmethod
+    def _session_args(session):
+        if not session:
+            return ["--no-session-persistence"]
+        return ["--resume" if session["resume"] else "--session-id", session["id"]]
 
     def run(self, role, request, checkout):
         # StructuredOutput is the CLI's schema submission tool.
@@ -31,7 +37,7 @@ class ClaudeWorker:
             "json",
             "--json-schema",
             json.dumps(schema),
-            "--no-session-persistence",
+            *self._session_args(request.get("session")),
             "--safe-mode",
             "--strict-mcp-config",
             "--system-prompt", request["instruction"],
@@ -42,15 +48,18 @@ class ClaudeWorker:
             "--settings",
             json.dumps({"disableAllHooks": True}),
         ]
-        proc = subprocess.run(
-            args,
-            input=json.dumps({k: v for k, v in request.items() if k not in ("instruction", "tools")}),
-            cwd=checkout,
-            text=True,
-            capture_output=True,
-            timeout=self.timeout,
-            env=local_environment(os.environ),
-        )
+        payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session")}
+        session = request.get("session") or {}
+        def invoke(command, data):
+            return subprocess.run(command, input=json.dumps(data), cwd=checkout, text=True,
+                                  capture_output=True, timeout=request.get("timeout_seconds", self.timeout),
+                                  env=local_environment(os.environ))
+        delta = {k: v for k, v in payload.items() if k not in ("context", "prior")}
+        proc = invoke(args, delta if session.get("resume") else payload)
+        # A previous process may have died before the CLI persisted its first turn.
+        if proc.returncode and session.get("resume") and "no conversation found" in (proc.stderr + proc.stdout).lower():
+            args[args.index("--resume")] = "--session-id"
+            proc = invoke(args, payload)
         if proc.returncode:
             raise RuntimeError(f"worker exited with status {proc.returncode}")
         envelope = json.loads(proc.stdout)
