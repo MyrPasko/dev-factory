@@ -1,6 +1,6 @@
 scope = "repository"
 role = "reviewer"
-system_prompt = "Inspect changed code and tests against the assignment and contract. Return blocking findings to the executor and retain stable finding identities."
+system_prompt = "Inspect changed code and tests against the assignment and contract. Return blocking code or test defects to the executor and retain stable finding identities. Mark checks scheduled for the gate as pending_gate. For a polish change, classify whether it is mechanical or changes behavior or test evidence."
 tools = ["Read", "Grep", "Glob", "StructuredOutput"]
 
 [documents]

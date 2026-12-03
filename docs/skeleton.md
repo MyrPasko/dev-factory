@@ -76,3 +76,7 @@ On a new attempt, `start --reuse-from RUN` offers an earlier candidate to the re
 ## Atomic text edits
 
 Each mutating role submits complete UTF-8 contents or an explicit deletion such as `{"op":"delete","path":"old/helper.py"}`. The controller validates the entire batch against the expected candidate, commits once and advances its private branch with a compare-and-swap. A rejected batch retains the candidate and names the offending path. Resume returns to the proposing role with pinned baseline text for repair. Its checkpoint records committed operations and exact deleted paths.
+
+## Repository review and final polish
+
+The requirements evaluator corrects malformed coverage in its own session on the same candidate. Implementation gaps return to the executor and local planning gaps to the planner. A pending gate check is recorded for the gate. The reviewer judges each polishing change. A mechanical change goes from approved review to the gate. A behavior or test change reopens coverage and test assessment. The final polish verdict remains bound to its output revision during gate retries.
