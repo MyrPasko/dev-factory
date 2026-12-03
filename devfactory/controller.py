@@ -15,10 +15,11 @@ from .privacy import disable_exports
 from .store import Store
 from .journal import operation
 from .snapshot import manifest
+from .services import GitHubDelivery
 from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .edits import InvalidBatch
-from . import planning, delegation, repository_gate, joint, acceptance
+from . import planning, delegation, repository_gate, joint, acceptance, release
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -42,8 +43,8 @@ from .contracts import (
     digest,
 )
 
-REPO_NODES = ["preflight", *ROLES, "apply", "unit", "publish"]
-PRODUCT_NODES = ["preflight", "planner", "plan_evaluator", "delegate", "integrate", "reviewer", "publish"]
+REPO_NODES = ["preflight", *ROLES, "apply", "unit", "publish", "release"]
+PRODUCT_NODES = ["preflight", "planner", "plan_evaluator", "delegate", "integrate", "reviewer", "publish", "release"]
 MUTATORS = {"executor", "test_writer", "polisher"}
 WORKFLOW = digest({p.name: p.read_text() for p in sorted(Path(__file__).parent.glob("*.py"))})
 
@@ -472,6 +473,11 @@ class Controller:
                 self._integrate(s)
             elif node == "publish":
                 self._publish(s)
+            elif node == "release":
+                try:
+                    release.reconcile(self, s)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError) as exc:
+                    pause(s, "delivery_reconciliation", "release", str(exc))
         except RoleConfigError as exc:
             pause(s, "role_config", node, str(exc))
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError) as exc:
@@ -957,7 +963,8 @@ class Controller:
                     if name in trees:
                         continue
                     path = self.store.root / "git" / s["id"] / name
-                    tree = stack.enter_context(GitRepo(path, path).checkout(member["sha"]))
+                    sha = s.get("release_dependencies", {}).get(name, member["sha"])
+                    tree = stack.enter_context(GitRepo(path, path).checkout(sha))
                     trees[name], revisions[name] = str(tree), git(tree, "rev-parse", "HEAD")
                 if not cfg.get("evidence", {}).get("scenarios"):
                     pause(s, "integration_evidence", "integrate", "Configure named integration scenarios.")
@@ -1012,6 +1019,15 @@ class Controller:
         self.store.save(child)
         move(state, "delegate")
 
+    def reconcile(self, run):
+        with self.store.exclusive(run):
+            state = self.status(run)
+            if (not isinstance(self.delivery, GitHubDelivery) or state["parent"] or
+                    state["status"] != "done" or not state.get("local_delivery")):
+                raise ValueError("reconcile requires a delivered GitHub run")
+            state.update(status="running", next="release", release_status="checking")
+            return self._drive(state)
+
     def _publish(self, s):
         if not self._fresh(s):
             return
@@ -1034,6 +1050,9 @@ class Controller:
                 or ref(repo.path, c["branch"]) != c["sha"]
             ):
                 raise ValueError("missing exact-head evidence")
+        if isinstance(self.delivery, GitHubDelivery):
+            release.prepare(self, s, members)
+            return
         for c in members:
             if c["sha"] == c["base"]:
                 continue

@@ -68,6 +68,9 @@ def auth_reason(executable, cwd):
 def github_access(controller, state, name, target):
     git_dir = controller.store.root / "git" / (state["parent"] or state["id"]) / name
     sha = state["initial_git"][name]
+    cfg = controller.profile["repos"][name]
+    branch = cfg["branches"][state["issue"]["type"]].format(issue=state["key"])
+    sha = state["manifest"]["members"][name]["refs"].get("refs/heads/" + branch, sha)
     tree = probe(["git", "rev-parse", sha + "^{tree}"], git_dir).stdout.strip()
     commit = probe(["git", "-c", "user.name=Dev Factory", "-c", "user.email=fixture@example.invalid",
                     "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", sha, "-m", "preflight"], git_dir)
@@ -75,18 +78,17 @@ def github_access(controller, state, name, target):
         return "git_commit_unavailable"
     slug = target["repository"]
     remote = target.get("git_remote", f"https://github.com/{slug}.git")
-    cfg = controller.profile["repos"][name]
-    branch = cfg["branches"][state["issue"]["type"]].format(issue=state["key"])
     if probe(["git", "push", "--dry-run", "--", remote, commit.stdout.strip()+":refs/heads/"+branch], git_dir).returncode:
         return "git_push_unavailable"
     gh = target.get("gh", "gh")
     lookup = probe([gh, "api", "repos/" + slug], git_dir)
     if lookup.returncode or not json.loads(lookup.stdout).get("permissions", {}).get("push"):
         return "github_write_unavailable"
-    if target.get("pr_permission_probe"):
-        check = probe(target["pr_permission_probe"], git_dir)
-        if check.returncode or check.stdout.strip() != "allowed":
-            return "github_pr_permission_unavailable"
+    if not target.get("pr_permission_probe"):
+        return "github_pr_permission_unconfirmed"
+    check = probe(target["pr_permission_probe"], git_dir)
+    if check.returncode or check.stdout.strip() != "allowed":
+        return "github_pr_permission_unavailable"
     return None
 
 
@@ -119,7 +121,11 @@ def check(controller, state, *, integration=False):
                     return label + "_checksum"
                 return None
             observe(label, verify_asset)
-        for name, target in profile.get("delivery", {}).get("targets", {}).items():
+        delivery = profile.get("delivery", {})
+        if delivery.get("kind") == "github":
+            for missing in sorted(names - delivery.get("targets", {}).keys()):
+                observe("github_" + missing, lambda: "github_target_missing")
+        for name, target in delivery.get("targets", {}).items():
             if name in names:
                 observe("github_" + name, lambda: github_access(controller, state, name, target))
     docker = cfg.get("docker")

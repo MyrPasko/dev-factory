@@ -94,3 +94,9 @@ Prepared products require named scenarios under `integration.evidence.scenarios`
 ## Product acceptance
 
 After a passing prepared-product integration, Product Reviewer inspects the actual candidate trees, repository checks and joint receipt. Its report accounts for every observation in the approved criteria. Accepted claims cite matching facts in named scenarios. Missing observations identify a specific check. A pre-authorized name in `integration.evidence.optional_scenarios` returns to the joint verifier. Other evidence requests pause for the operator. Proven observations carry forward when their inputs and evidence still match. The product can publish after acceptance on the exact integration receipt.
+
+## GitHub delivery and reconciliation
+
+Select `delivery.kind = "github"` in the installed JSON profile and declare each repository's slug, base, Git transport and authenticated `gh` executable under `delivery.targets`. Its `pr_permission_probe` must affirm the operation for the target. The default fixture uses local receipts. The controlled GitHub protocol test uses the production adapter, four disposable bare remotes and a persistent GitHub CLI double.
+
+Publication finds or creates one open, non-draft PR per changed repository and records its URL, base, head and external CI snapshot. After all PRs exist, the release step refreshes refs and compares current bases, head commits, uniqueness refs and resolved artifact identities. Profiles with packages or images provide a JSON-producing `delivery.observe_inputs` command. Changed inputs reopen affected checks and product acceptance. The original local evidence stays in `local_delivery`; `release_inputs` and `release_status` describe the PR set. Use `python -m devfactory.cli DIRECTORY reconcile RUN` to check an already delivered set again.
