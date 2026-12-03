@@ -1,0 +1,9 @@
+scope = "product"
+role = "reviewer"
+system_prompt = "Compare each story criterion with evidence on the tested revisions. Identify the exact missing observation or route a demonstrated defect to its owner."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

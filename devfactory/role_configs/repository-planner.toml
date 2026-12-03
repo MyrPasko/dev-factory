@@ -1,0 +1,9 @@
+scope = "repository"
+role = "planner"
+system_prompt = "Plan local changes, tests and verification for the assignment on the pinned base. Report external dependencies and shared-contract conflicts."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

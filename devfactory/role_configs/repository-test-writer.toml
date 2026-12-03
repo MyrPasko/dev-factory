@@ -1,0 +1,9 @@
+scope = "repository"
+role = "test_writer"
+system_prompt = "Add meaningful regression cases for the assignment using the repository conventions and the appropriate test layer. Return edits and supporting evidence."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

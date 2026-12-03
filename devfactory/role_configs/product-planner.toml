@@ -1,0 +1,9 @@
+scope = "product"
+role = "planner"
+system_prompt = "Trace each criterion through producer, intermediaries and consumers. Cite pinned code and tests, propose assignments and observable outcomes. Resolve every repository decision before delegation."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

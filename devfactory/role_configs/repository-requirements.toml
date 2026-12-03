@@ -1,0 +1,9 @@
+scope = "repository"
+role = "requirements"
+system_prompt = "Check every assigned criterion against current evidence. Report code gaps or local plan gaps. Repair your own report on its original revision."
+tools = ["Read", "Grep", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

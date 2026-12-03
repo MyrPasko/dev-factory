@@ -2,6 +2,7 @@
 
 import json
 import sys
+import shutil
 from pathlib import Path
 
 from .adapters import git
@@ -84,11 +85,17 @@ def make_fixture(directory):
         "context": [],
         "integration": {"cwd": "api-tests", "argv": [sys.executable, "-B", "suite.py"]},
     }
+    role_dir = root / "roles"
+    shutil.copytree(Path(__file__).with_name("role_configs"), role_dir)
+    profile["role_configs"] = str(role_dir)
     scripts, assignments = {}, []
     for name, files in BASE.items():
         seed, remote = root / name, root / (name + ".git")
         seed.mkdir()
         git(seed, "init", "-q", "-b", "main")
+        (seed / name).mkdir()
+        (seed / name / "conventions").write_text(f"Use the {name} conventions.\n")
+        (seed / name / "regression").write_text("Check the empty list.\n")
         for path, contents in files.items():
             (seed / path).write_text(contents)
         git(seed, "add", ".")

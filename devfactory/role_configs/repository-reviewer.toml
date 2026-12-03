@@ -1,0 +1,9 @@
+scope = "repository"
+role = "reviewer"
+system_prompt = "Inspect changed code and tests against the assignment and contract. Return blocking findings to the executor and retain stable finding identities."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions","web/regression"]
+api = ["api/conventions","api/regression"]
+api-tests = ["api-tests/conventions","api-tests/regression"]

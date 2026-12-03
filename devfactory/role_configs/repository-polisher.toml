@@ -1,0 +1,9 @@
+scope = "repository"
+role = "polisher"
+system_prompt = "Apply required conventions on the final candidate. Cite the rule for any refactoring. Submit empty edits when the candidate already conforms."
+tools = ["Read", "Grep", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]
