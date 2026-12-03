@@ -91,8 +91,8 @@ class GitRepo:
 
     def __init__(self, path, source):
         self.path = Path(path)
-        self.source = Path(source).resolve(strict=True)
         if not self.path.exists():
+            self.source = Path(source).resolve(strict=True)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=self.path.parent) as tmp:
                 stage = Path(tmp) / "repo"
@@ -103,7 +103,7 @@ class GitRepo:
     def checkout(self, sha):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp).resolve() / "tree"
-            git(tmp, "clone", "--quiet", "--no-local", "--no-checkout", self.path, path)
+            git(tmp, "clone", "--quiet", "--shared", "--no-checkout", self.path, path)
             git(path, "checkout", "--quiet", "--detach", sha)
             yield path
 
@@ -112,9 +112,8 @@ class GitRepo:
         if not directory.exists():
             with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
                 stage = Path(tmp) / "tree"
-                git(tmp, "clone", "--quiet", "--no-local", "--no-checkout", self.path, stage)
+                git(tmp, "clone", "--quiet", "--shared", "--no-checkout", self.path, stage)
                 stage.rename(directory)
-        git(directory, "fetch", "--quiet", "--no-tags", self.path, sha)
         git(directory, "checkout", "--quiet", "--force", "--detach", sha)
         git(directory, "clean", "-fdx")
         return directory

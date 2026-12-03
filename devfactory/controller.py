@@ -14,6 +14,7 @@ from pathlib import Path
 from .privacy import disable_exports
 from .store import Store
 from .journal import operation
+from .snapshot import manifest
 from .prepared import PreparedStory
 from .roles import RoleConfigs, RoleConfigError
 
@@ -100,7 +101,7 @@ class Controller:
 
     def _repo(self, s):
         return GitRepo(
-            self.store.root / "git" / s["id"] / s["repo"], self.profile["repos"][s["repo"]]["source"]
+            self.store.root / "git" / (s["parent"] or s["id"]) / s["repo"], self.profile["repos"][s["repo"]]["source"]
         )
 
     def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None):
@@ -144,11 +145,11 @@ class Controller:
             children={},
             assignment_index=0,
         )
+        s["manifest"] = manifest(self, s, names)
+        s["initial_git"] = {k: v["sha"] for k, v in s["manifest"]["members"].items()}
         if issue.get("source") == "purifier":
             s["prepared_revision"] = issue["revision"]
             s["revision_history"] = {issue["revision"]: issue["fingerprint"]}
-            s["initial_git"] = {name: git(self.profile["repos"][name]["source"], "rev-parse",
-                                           "refs/heads/" + self.profile["repos"][name]["base"]) for name in names}
         if kind == "repository":
             s["repo"] = names[0]
             cfg = self.profile["repos"][s["repo"]]
@@ -156,19 +157,14 @@ class Controller:
             if branch == cfg["base"]:
                 raise ValueError("task branch must differ from base")
             repo = self._repo(s)
-            base = git(repo.path, "rev-parse", "--verify", "refs/heads/" + cfg["base"])
+            member = s["manifest"]["members"][s["repo"]]
+            base = member["sha"]
             start = base
             if handoff and handoff["sha"] != handoff["base"]:
                 if handoff["repo"] != s["repo"] or handoff["branch"] != branch:
                     raise ValueError("saved assignment identity mismatch")
-                # Fetch the exact remote ref, then validate ancestry before adoption.
-                git(
-                    repo.path,
-                    "fetch",
-                    self.profile["repos"][s["repo"]]["remote"],
-                    "refs/heads/" + branch,
-                )
-                git(repo.path, "merge-base", "--is-ancestor", handoff["sha"], "FETCH_HEAD")
+                remote_head = member["refs"]["refs/heads/" + branch]
+                git(repo.path, "merge-base", "--is-ancestor", handoff["sha"], remote_head)
                 start, base = handoff["sha"], handoff["base"]
                 git(repo.path, "merge-base", "--is-ancestor", base, start)
             s.update(branch=branch, base=base, sha=repo.start(branch, start))
@@ -270,6 +266,8 @@ class Controller:
             return self._resume(s)
 
     def _resume(self, s):
+        if s.get("manifest", {}).get("policy") != "pinned-v1":
+            raise ValueError("unrecognized snapshot policy; restore the original driver or migrate the checkpoint")
         if self.version != s["version"]:
             raise ValueError("workflow or profile changed since checkpoint")
         if s["status"] in ("done", "ready", "frozen") or s.get("reason") in ("scope_decision", "product_planner_timeout"):
@@ -423,9 +421,8 @@ class Controller:
             sources = {}
             for a in s["assignments"]:
                 name = a["repo"]
-                cfg = self.profile["repos"][name]
-                tree = self._repo(s).path if s["kind"] == "repository" else cfg["source"]
-                sha = s.get("sha") or git(tree, "rev-parse", "refs/heads/" + cfg["base"])
+                tree = self.store.root / "git" / (s["parent"] or s["id"]) / name
+                sha = s.get("sha") or s["initial_git"][name]
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
         return dict(

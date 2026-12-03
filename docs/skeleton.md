@@ -58,3 +58,7 @@ The fixture installs ten editable TOMLs in `roles/`. Set `role_configs` in the p
 ## Prepared story input
 
 Both CLI routes load `prepared/ISSUE.json`, or the file selected by `start --prepared FILE`. The file identifies the story and revision, requirements, criteria and approved decisions. A material question pauses the attempt and exposes its ID, criterion, source and blocked scope in status. Supply a revision with a relevant decision and the question ID in `resolves` using `resume RUN --prepared FILE`. The same revision can be delivered again. Legacy callers of the Python controller can still explicitly use the Jira port.
+
+## Attempt snapshot
+
+Preparation fetches upstream branches and tags atomically into a private bare repository for each authorized target and configured read-only dependency. `status` exposes each base SHA, captured refs and access mode. Local plans, role documents, session checkouts and retries use this manifest throughout the attempt. A checkpoint with an unrecognized snapshot policy needs its compatible driver or an explicit migration.
