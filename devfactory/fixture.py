@@ -87,7 +87,7 @@ def make_fixture(directory):
     }
     role_dir = root / "roles"
     shutil.copytree(Path(__file__).with_name("role_configs"), role_dir)
-    profile["role_configs"] = str(role_dir)
+    profile["role_configs"] = "roles"
     scripts, assignments = {}, []
     for name, files in BASE.items():
         seed, remote = root / name, root / (name + ".git")
