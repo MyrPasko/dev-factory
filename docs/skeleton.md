@@ -45,3 +45,7 @@ The transport suite starts fresh controller and CLI-double processes with delibe
 The local verification used Python 3.12.14, LangGraph 1.2.11, Pydantic 2.13.5 and LangSmith 0.12.1. The suite exercised plan rejection, advisory and blocking reviews, two repairs and replanning, interruption recovery, role-specific context, material and minor questions, product continuation, exact-revision integration and partial publication. The socket monitor recorded zero Python connection attempts through worker shutdown. The separate HTTP receiver test encountered an OS permission denial when binding loopback.
 
 Claude Code 2.1.326 was present. Its authentication status reported a signed-out runner, so the real-worker probe stopped before making a model request. No live issue, service checkout or hosted fixture PR was involved. The next pilot gate is an authenticated smoke with transport observation, followed by verification of the intended site's Jira mapping, branch rules, context, worker customizations and check commands. The interactive launcher and real knowledge sources remain separate work.
+
+## Operation journal
+
+`python -m devfactory.cli "$single" journal single` reads calls in allocation order. Each record includes its parent, attempt, candidate, versions and elapsed time. Interrupted calls retain their identity. Model usage fields are present only when reported by the CLI. The driver marks gaps in interactive session, nested agent and tool coverage.

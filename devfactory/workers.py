@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 
+from .journal import record_usage
 from .privacy import local_environment
 
 
@@ -52,6 +53,7 @@ class ClaudeWorker:
         if proc.returncode:
             raise RuntimeError(f"worker exited with status {proc.returncode}")
         envelope = json.loads(proc.stdout)
+        record_usage(envelope)
         if envelope.get("is_error") or envelope.get("subtype") != "success":
             raise RuntimeError("unsuccessful CLI result")
         return envelope["structured_output"]["response"]

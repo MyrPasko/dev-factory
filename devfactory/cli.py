@@ -36,10 +36,16 @@ def main():
     start.add_argument("--id")
     for name in ["status", "resume", "freeze", "continue-product"]:
         sub.add_parser(name).add_argument("run")
+    journal = sub.add_parser("journal")
+    journal.add_argument("run")
+    journal.add_argument("--after", type=int, default=0)
     args = parser.parse_args()
     if args.action == "init":
         make_fixture(args.directory)
         return
+    if args.action == "journal":
+        print(json.dumps(Store(args.directory / "state").calls(args.run, args.after), indent=2))
+        return 0
     controller = build(args.directory)
     assignments = json.loads((args.directory / "assignments.json").read_text())
     if args.action == "start":

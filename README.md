@@ -7,7 +7,7 @@ The [canonical repository](https://github.com/MyrPasko/dev-factory) contains the
 ## Project status
 
 The first skeleton implements repository and product LangGraph workflows with
-local SQLite checkpoints, seven worker roles and revision-bound delivery.
+a local SQLite call journal and checkpoints, seven worker roles and revision-bound delivery.
 The product workflow gives each assignment to the same repository graph used
 for standalone work. Its integration gate runs against detached checkouts of
 the exact candidate commits.
