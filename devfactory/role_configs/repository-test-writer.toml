@@ -1,5 +1,7 @@
 scope = "repository"
 role = "test_writer"
+model = "claude-sonnet-5-5"
+effort = "high"
 system_prompt = "Add meaningful regression cases for the assignment using the repository conventions and the appropriate test layer. Return edits and supporting evidence."
 tools = ["Read", "Grep", "Glob", "StructuredOutput"]
 

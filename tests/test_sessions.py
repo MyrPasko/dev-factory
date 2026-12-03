@@ -76,3 +76,54 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(final["sessions"]["reviewer"]["closed"])
         another = second.start("DEMO-1", self.assignments[1:2], run="two")
         self.assertNotEqual(final["sessions"]["executor"]["id"], another["sessions"]["executor"]["id"])
+
+    def test_product_planner_and_evaluator_reopen_separate_conversations_after_restart(self):
+        story = json.loads((self.root / "prepared/DEMO-1.json").read_text())
+        first = build(self.root)
+        visits = []
+        def instrument(controller, interrupt=False):
+            scripted = controller.worker.run
+            def visit(role, request, directory):
+                out = scripted(role, request, directory)
+                if request["scope"] != "product":
+                    return out
+                visits.append((role, request["session"].copy(), directory))
+                if role == "planner" and request["role_attempt"] == 1:
+                    out["clauses"][0]["actions"]["web"] = "undecided"
+                if interrupt and role == "plan_evaluator":
+                    raise KeyboardInterrupt()
+                return out
+            controller.worker.run = visit
+        instrument(first, interrupt=True)
+        with self.assertRaises(KeyboardInterrupt):
+            first.start("DEMO-1", self.assignments, product=True, run="product-restart", prepared=story)
+        second = build(self.root)
+        instrument(second)
+        state = second.resume("product-restart")
+        self.assertEqual(state["status"], "done", state.get("detail"))
+        self.assertEqual([h["verdict"] for h in state["history"] if h["role"] == "plan_evaluator"], ["revise", "accept"])
+        for role in ("planner", "plan_evaluator"):
+            attempts = [(s, path) for name, s, path in visits if name == role]
+            self.assertFalse(attempts[0][0]["resume"])
+            self.assertTrue(all(s["resume"] for s, _ in attempts[1:]))
+            self.assertEqual(len({(s["id"], path) for s, path in attempts}), 1)
+        self.assertEqual(len({s["id"] for s in state["sessions"].values()}), 3)
+        self.assertTrue(all(s["closed"] for s in state["sessions"].values()))
+
+    def test_product_revision_opens_a_fresh_planner_conversation(self):
+        story = json.loads((self.root / "prepared/DEMO-1.json").read_text())
+        first = build(self.root)
+        issue = {"criterion":"AC1", "impact":"material", "evidence":"Missing output",
+                 "request":"Which output?", "assumption":"Await a decision."}
+        with patch.object(first.worker, "run", return_value={"verdict":"clarify", "question":issue}):
+            paused = first.start("DEMO-1", self.assignments, product=True, run="revision", prepared=story)
+        self.assertEqual(paused["reason"], "worker_clarification", paused.get("detail"))
+        old = paused["sessions"]["planner"]["id"]
+        story.update(revision="2", resolves=[paused["blocked"]["id"]],
+                     decisions=[dict(id="decision", criterion="AC1", outcome="Show each item.")])
+        second = build(self.root)
+        self.assertTrue(second.supply(paused, story))
+        final = second.resume("revision")
+        self.assertEqual(final["status"], "done", final.get("detail"))
+        self.assertNotEqual(final["sessions"]["planner"]["id"], old)
+        self.assertEqual(final["initial_git"], paused["initial_git"])

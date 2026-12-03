@@ -152,6 +152,7 @@ class DeliveryTests(unittest.TestCase):
             final = c.status("delivery")
             self.assertEqual(final["release_status"],"verified")
             self.assertEqual(final["local_delivery"]["revisions"], original)
+            self.assertNotEqual(final["sessions"]["reviewer"]["id"], done["sessions"]["reviewer"]["id"])
             self.assertEqual(final["checked"]["revisions"]["web"],changed)
             self.assertEqual(final["checked"]["evidence"]["packages"]["sdk"]["version"],"2")
             self.assertEqual(len(c.status(final["children"]["api-tests"])["gate_history"]),1)

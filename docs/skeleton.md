@@ -2,7 +2,7 @@
 
 ## Run and recover
 
-The controller takes an issue key and authorized assignments. The fixture launcher reads assignments and repository settings from the directory created by `init`. Each invocation opens the same local SQLite store. The default launcher hands a per-run lock to a detached controller. Use `wait` for a terminal result and `attach --follow` for replayable events. A second monitor can join by run ID. `start --foreground` remains available.
+The controller takes an issue key and authorized assignments. The fixture launcher reads prepared stories and authorized repositories from the directory created by `init`. Each invocation opens the same local SQLite store. The default launcher hands a per-run lock to a detached controller. Use `wait` for a terminal result and `attach --follow` for replayable events. A second monitor can join by run ID. `start --foreground` remains available.
 
 ```sh
 single=$(mktemp -d)
@@ -12,7 +12,7 @@ python -m devfactory.cli "$single" wait single
 python -m devfactory.cli "$single" status single
 ```
 
-The CLI returns 0 for a completed run and 2 for a pause. After an external dependency is discovered, the operator can use `freeze` or `continue-product` with the same directory and run ID. Freeze records the task SHA, branch, unit outcome, completed work, remaining dependency and verified publication receipt where there are changes. A later product invocation can adopt that SHA. Resume after a PM clarification rereads the issue. A material question holds the whole product until the relevant evidence changes and passes reconciliation.
+The CLI returns 0 for a completed run and 2 for a pause. After an external dependency is discovered, the operator can use `freeze` or `continue-product` with the same directory and run ID. Freeze records the task SHA, branch, unit outcome, completed work, remaining dependency and verified publication receipt where there are changes. A later product invocation can adopt that SHA. Prepared runs accept an explicit revised input from the operator. Legacy Jira-backed calls reread the issue on resume. A material question holds the whole product until the relevant evidence changes and passes reconciliation.
 
 ## Verified components
 
@@ -43,9 +43,9 @@ The transport suite starts fresh controller and CLI-double processes with delibe
 
 ## Observed baseline and pilot boundary
 
-The local verification used Python 3.12.14, LangGraph 1.2.11, Pydantic 2.13.5 and LangSmith 0.12.1. The suite exercised plan rejection, advisory and blocking reviews, two repairs and replanning, interruption recovery, role-specific context, material and minor questions, product continuation, exact-revision integration and partial publication. The socket monitor recorded zero Python connection attempts through worker shutdown. The separate HTTP receiver test encountered an OS permission denial when binding loopback.
+The local verification used Python 3.12.14, LangGraph 1.2.11, Pydantic 2.13.5 and LangSmith 0.12.1. The suite exercised plan rejection, advisory and blocking reviews, two repairs and replanning, interruption recovery, role-specific context, material and minor questions, product continuation, exact-revision integration and partial publication. The socket monitor recorded zero Python connection attempts through worker shutdown. The separate HTTP receiver test reports a skip when the OS denies binding loopback.
 
-Claude Code 2.1.326 was present. Its authentication status reported a signed-out runner, so the real-worker probe stopped before making a model request. No live issue, service checkout or hosted fixture PR was involved. The next pilot gate is an authenticated smoke with transport observation, followed by verification of the intended site's Jira mapping, branch rules, context, worker customizations and check commands. The interactive launcher and real knowledge sources remain separate work.
+Claude Code 2.1.326 reported the configured model and effort on initialization and reopened persisted product role sessions. The local session probe used a built-in command with zero model turns. A model-generated structured response needs a separate credentialed check. No live issue, service checkout or hosted fixture PR was involved. A real pilot needs an authenticated worker smoke with transport observation, a prepared story, a dedicated environment and authorized delivery targets. The detached CLI and local journal support starting and monitoring the run from separate sessions.
 
 ## Operation journal
 
@@ -54,6 +54,27 @@ Claude Code 2.1.326 was present. Its authentication status reported a signed-out
 ## Role configuration
 
 The fixture installs ten editable TOMLs in `roles/`. Set `role_configs` in the profile to the directory with your own files. Each scope/role specifies its system prompt, tools and an ordered document list for every participating repository. An empty list is valid. Missing documents pause with their path and revision. Set `worker.kind` to `claude` to run the CLI adapter. The adapter requests safe mode, disables skills and hooks, and uses strict MCP configuration. Effective managed policies require a compatibility check under the target identity.
+
+Each TOML also sets a versioned Claude `model` and an `effort`. The CLI receives both flags on first turns and resumed turns. Older role files inherit missing fields from the packaged role. The journal distinguishes configured settings, options sent to Claude and model IDs reported by Claude. Paired benchmarks explicitly pin both arms to the same settings.
+
+| Role | Model | Effort | Workload |
+| --- | --- | --- | --- |
+| Product Planner | Fable 5.2 | max | Trace contracts and dependencies across repositories. |
+| Product Plan Evaluator | Opus 5.5 | max | Independently challenge missing consumers and unsupported assumptions. |
+| Product Reviewer | Fable 5.2 | max | Decide whether joint evidence proves each cross-repository criterion. |
+| Repository Planner | Opus 5.5 | high | Derive an implementation plan from the assigned contract. |
+| Repository Plan Evaluator | Opus 5.5 | high | Check local feasibility and coverage. |
+| Repository Executor | Opus 5.5 | high | Implement and repair the candidate across files. |
+| Repository Code Reviewer | Opus 5.5 | max | Trace regressions and defects before accepting the candidate. |
+| Repository Requirements Evaluator | Opus 5.5 | high | Match evidence to every assigned requirement. |
+| Repository Test Writer | Sonnet 5.5 | high | Implement focused regression tests from approved behavior. |
+| Repository Polisher | Sonnet 5.5 | high | Apply bounded, conventional changes to the reviewed candidate. |
+
+These defaults use the model catalog of Claude Code 2.1.326. Model access for a deployment depends on its provider and identity. [Anthropic model specifications](https://platform.claude.com/docs/en/models/overview) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort).
+
+### Product role sessions
+
+A prepared product keeps one Claude conversation and working directory per role and attempt. The planner and its evaluator reopen independent conversations when revising a proposal for the same story revision and pinned sources. A new prepared revision opens fresh conversations. The reviewer can reopen its conversation to assess a newly requested observation on the same contract, candidate SHAs, packages, images and environment. Changing any of those identities starts a new review. Every turn refreshes the relevant Git checkouts and evidence files. Sessions close at completed delivery. An interrupted attempt reuses its checkpointed UUID and directory. The planner retains its existing limit of two timed calls.
 
 ## Prepared story input
 
@@ -65,7 +86,7 @@ Preparation fetches upstream branches and tags atomically into a private bare re
 
 ## Profile installation and preflight
 
-`python -m devfactory.cli DEST install-profile SOURCE` installs the files listed by SHA-256 in `SOURCE/profile-manifest.json` under `files`. Use relative paths for role configurations and profile assets. Declare verifier and isolation scripts in `preflight.assets` with their paths and SHA-256. A Docker specification provides its context and expected engine ID. Named feed and platform probes take an argument array, an optional expected output, and optional repository scope. Mark a probe `at_integration` to repeat it before the joint gate. Claude authentication uses the worker environment. GitHub targets use a private test commit, a dry-run push and GitHub permissions, with an optional PR permission probe. Actual write compatibility requires a separately authorized control delivery. Fix a failed dependency and resume the existing attempt.
+`python -m devfactory.cli DEST install-profile SOURCE` installs the files listed by SHA-256 in `SOURCE/profile-manifest.json` under `files`. Use relative paths for role configurations and profile assets. Declare verifier and isolation scripts in `preflight.assets` with their paths and SHA-256. A Docker specification provides its context and expected engine ID. Named feed and platform probes take an argument array, an optional expected output, and optional repository scope. Mark a probe `at_integration` to repeat it before the joint gate. Claude authentication uses the worker environment. GitHub targets use a private test commit, a dry-run push and GitHub permissions, with a target-specific PR permission probe. Actual write compatibility requires a separately authorized control delivery. Fix a failed dependency and resume the existing attempt.
 
 ## Product planning
 
@@ -93,10 +114,23 @@ Prepared products require named scenarios under `integration.evidence.scenarios`
 
 ## Product acceptance
 
-After a passing prepared-product integration, Product Reviewer inspects the actual candidate trees, repository checks and joint receipt. Its report accounts for every observation in the approved criteria. Accepted claims cite matching facts in named scenarios. Missing observations identify a specific check. A pre-authorized name in `integration.evidence.optional_scenarios` returns to the joint verifier. Other evidence requests pause for the operator. Proven observations carry forward when their inputs and evidence still match. The product can publish after acceptance on the exact integration receipt.
+After a passing prepared-product integration, Product Reviewer inspects the actual candidate trees, repository checks and joint receipt. Its report accounts for every observation in the approved criteria. Accepted claims cite matching scenario facts, pinned source quotations, or passing repository commands and named cases. A contract can specify the sufficient evidence types for an individual observation under `proof_types`. Missing observations identify a specific check. A pre-authorized name in `integration.evidence.optional_scenarios` returns to the joint verifier. Other evidence requests pause for the operator. Proven observations carry forward when their inputs and evidence still match. The product can publish after acceptance on the exact integration receipt.
 
 ## GitHub delivery and reconciliation
 
 Select `delivery.kind = "github"` in the installed JSON profile and declare each repository's slug, base, Git transport and authenticated `gh` executable under `delivery.targets`. Its `pr_permission_probe` must affirm the operation for the target. The default fixture uses local receipts. The controlled GitHub protocol test uses the production adapter, four disposable bare remotes and a persistent GitHub CLI double.
 
 Publication finds or creates one open, non-draft PR per changed repository and records its URL, base, head and external CI snapshot. After all PRs exist, the release step refreshes refs and compares current bases, head commits, uniqueness refs and resolved artifact identities. Profiles with packages or images provide a JSON-producing `delivery.observe_inputs` command. Changed inputs reopen affected checks and product acceptance. The original local evidence stays in `local_delivery`; `release_inputs` and `release_status` describe the PR set. Use `python -m devfactory.cli DIRECTORY reconcile RUN` to check an already delivered set again.
+
+## Bounded comparison
+
+Run a disposable scripted pair and generate its complete input specification.
+
+```sh
+pair=$(mktemp -d)
+python -m devfactory.compare --demo "$pair/demo" --output "$pair/comparison.json"
+```
+
+For an authorized measured pair, pass `--spec FILE --output FILE`. The demo writes a working `spec.json`. Each specification supplies the installed profile, prepared story, writable targets, all exact Git revisions, route, model, effort, common tools and trusted Python acceptance oracle. The oracle reads `DEV_FACTORY_TREES` and exits zero for acceptance. Paths to the profile and oracle resolve from the specification. Set `mode` to `claude`, remove the scripted clean answer, and supply the agreed wall, call and four token-category limits. An optional `threshold` evaluates ratios for completed measured pairs. Use a full, immutable model identifier. The benchmark uses local delivery.
+
+The frozen oracle must first reproduce its expected failure on the starting tree. Set `oracle_baseline_exit` to the failure code for the target behavior. A passing baseline or a different outcome stops the comparison before either arm spends its budget. The runner randomizes and records the first arm. Set `first_arm` explicitly to reverse a previous pair. Each arm receives fresh repositories at the same revisions. The driver runs its normal graph. The clean arm uses one independent Claude Code session with the common tools and project rules. Both apply structured changes under the same file-edit policy and must pass the same frozen oracle. The report includes terminal status, wall time, union of timed checks, worker wait time, OS-reported peak resident size, calls, interventions, ordinary input, cache writes, cache reads and output tokens. Each evidence directory retains metered events and incremental Git bundles relative to the pinned bases. A hard time limit stops the arm. Reaching a token cap records the observed overshoot; a missing usage field is marked unknown and stops further model calls. The first call’s observed cache counters accompany the totals. Live worker calls count CLI invocations at the role boundary. The provider's underlying model-request count is unknown. A scripted pair measures the harness and makes no model requests.

@@ -12,10 +12,14 @@ def measure(argv, cwd, env, timeout=120):
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
         raise ValueError("expected a command argument array")
     started = time.monotonic()
+    # Nested checks share the paired runner's process group so the outer wall limit reaches descendants.
+    nested = "DEV_FACTORY_PAIR_DEADLINE" in os.environ
+    if nested:
+        timeout = min(timeout, max(0.0, float(os.environ["DEV_FACTORY_PAIR_DEADLINE"]) - time.time()))
     with tempfile.TemporaryFile() as output:
         try:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
-                                     start_new_session=True)
+                                     start_new_session=not nested)
         except OSError as exc:
             return {"exit": 127, "duration_s": time.monotonic() - started, "peak_rss_bytes": None,
                     "diagnostic": str(exc), "unavailable": True}
@@ -27,7 +31,10 @@ def measure(argv, cwd, env, timeout=120):
                     break
                 if time.monotonic() - started >= timeout:
                     try:
-                        os.killpg(child.pid, signal.SIGKILL)
+                        if nested:
+                            child.kill()
+                        else:
+                            os.killpg(child.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     _, status, usage = os.wait4(child.pid, 0)

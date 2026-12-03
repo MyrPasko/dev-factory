@@ -1,5 +1,7 @@
 scope = "repository"
 role = "reviewer"
+model = "claude-opus-5-5"
+effort = "max"
 system_prompt = "Inspect changed code and tests against the assignment and contract. Return blocking code or test defects to the executor and retain stable finding identities. Mark checks scheduled for the gate as pending_gate. For a polish change, classify whether it is mechanical or changes behavior or test evidence."
 tools = ["Read", "Grep", "Glob", "StructuredOutput"]
 

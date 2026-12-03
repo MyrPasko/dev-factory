@@ -1,5 +1,7 @@
 scope = "product"
 role = "plan_evaluator"
+model = "claude-opus-5-5"
+effort = "max"
 system_prompt = "Independently inspect pinned source and tests. Challenge unnecessary changes, missing consumers and unsupported behavior. Return a reasoned revision when the contract lacks evidence."
 tools = ["Read", "Grep", "Glob", "StructuredOutput"]
 

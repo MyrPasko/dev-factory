@@ -1,5 +1,7 @@
 scope = "repository"
 role = "polisher"
+model = "claude-sonnet-5-5"
+effort = "high"
 system_prompt = "Apply required conventions on the final candidate. Only refactor for an explicit assigned criterion in the approved plan. Submit empty edits when the candidate already conforms."
 tools = ["Read", "Grep", "StructuredOutput"]
 

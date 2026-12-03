@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 from devfactory.adapters import GitRepo, git, ref
 from devfactory.cli import build
+from devfactory.contracts import Changes
 from devfactory.edits import InvalidBatch
 from devfactory.fixture import make_fixture
+from devfactory.smoke import _verify_worker_edit
 
 
 class EditTests(unittest.TestCase):
@@ -68,3 +70,18 @@ class EditTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(InvalidBatch):
                     repo.apply(state["branch"], tip, [{"path": "view.py", "content": invalid}], "invalid")
             self.assertEqual(ref(repo.path, state["branch"]), tip)
+
+    def test_smoke_applies_a_typed_write_and_rejects_other_edits_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            repo = GitRepo(root / "probe.git", root / "web")
+            base = repo.start("probe", git(root / "web", "rev-parse", "HEAD"))
+            def response(edit):
+                return Changes.model_validate({"verdict": "complete", "edits": [edit], "evidence": ["fixture"]})
+            for edit in ({"path": "another.txt", "content": "verified\n"},
+                         {"path": "sample.txt", "content": "verified"}, {"op": "delete", "path": "sample.txt"}):
+                with self.subTest(edit=edit), self.assertRaisesRegex(RuntimeError, "scoped context"):
+                    _verify_worker_edit(repo, base, response(edit))
+                self.assertEqual(ref(repo.path, "probe"), base)
+            _verify_worker_edit(repo, base, response({"op": "write", "path": "sample.txt", "content": "verified\n"}))
+            self.assertEqual(repo.baseline_text(ref(repo.path, "probe"), ["sample.txt"]), {"sample.txt": "verified\n"})

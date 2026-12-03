@@ -6,16 +6,18 @@ The [canonical repository](https://github.com/MyrPasko/dev-factory) contains the
 
 ## Project status
 
-The first skeleton implements repository and product LangGraph workflows with
-a local SQLite call journal and checkpoints, seven worker roles and revision-bound delivery.
-The product workflow gives each assignment to the same repository graph used
-for standalone work. Its integration gate runs against detached checkouts of
-the exact candidate commits.
+The v2 controller accepts a prepared story, snapshots authorized Git refs, and
+runs detached repository or product workflows with local SQLite checkpoints.
+Ten role configurations cover product planning, evaluation and story review
+plus seven repository roles. Each role sets its Claude model and effort. Product roles
+resume independent conversations across retries. Independent assignments can run concurrently.
+Repository and joint gates bind approvals to the tested revisions and artifacts.
 
-The repeatable baseline uses synthetic Jira records, scripted workers, real
-disposable Git repositories and simulated PRs. The Claude Code adapter and
-service-facing Jira and GitHub adapters are included. An authenticated worker
-smoke and target-specific service verification remain pilot prerequisites.
+The repeatable suite uses synthetic stories, scripted workers and disposable
+Git repositories. It exercises the GitHub adapter with real local pushes and
+controlled GitHub responses. Installed profiles can select GitHub delivery.
+An authenticated Claude smoke, a dedicated integration environment and a
+separately authorized hosted PR run supply live compatibility evidence.
 
 ## Run the skeleton
 
@@ -38,6 +40,10 @@ python -m devfactory.cli "$demo" start DEMO-1 --product --id demo
 python -m devfactory.cli "$demo" wait demo
 python -m devfactory.cli "$demo" status demo
 ```
+
+The [paired comparison](docs/skeleton.md#bounded-comparison) runs independent
+solutions from identical inputs against one acceptance oracle. Its disposable
+demo records synthetic timings and resource usage.
 
 ## Documentation
 
