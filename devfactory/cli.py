@@ -49,6 +49,7 @@ def main():
     scope.add_argument("--product", action="store_true")
     start.add_argument("--id")
     start.add_argument("--prepared", type=Path)
+    start.add_argument("--reuse-from")
     start.add_argument("--foreground", action="store_true")
     for action in ("wait", "attach"):
         watcher = sub.add_parser(action)
@@ -92,11 +93,11 @@ def main():
             prepared = json.loads(file.read_text())
             selected = authorized_assignments(prepared, controller.profile["repos"] if args.product else [args.repo])
             if args.foreground:
-                state = controller.start(args.issue, selected, product=args.product, run=args.id, prepared=prepared)
+                state = controller.start(args.issue, selected, product=args.product, run=args.id, prepared=prepared, reuse_from=args.reuse_from)
             else:
                 run = args.id or uuid.uuid4().hex
                 with controller.store.exclusive(run) as lock:
-                    state = controller.prepare(run, args.issue, selected, product=args.product, prepared=prepared)
+                    state = controller.prepare(run, args.issue, selected, product=args.product, prepared=prepared, reuse_from=args.reuse_from)
                     if state["status"] == "running":
                         spawn(args.directory.resolve(), run, lock)
         elif args.action == "resume":

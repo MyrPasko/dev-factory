@@ -71,6 +71,8 @@ def contract_errors(plan, issue, sources, directory, previous=None):
     if len(assigned) != len(plan["assignments"]) or not assigned.keys() <= sources.keys():
         errors.append("Assign each authorized repository once.")
     for name, a in assigned.items():
+        if name in a.get("requires", []) or not set(a.get("requires", [])) <= assigned.keys():
+            errors.append(f"Invalid artifact prerequisites for {name}.")
         if sources.get(name, {}).get("access") != "write" or not set(a["criteria"]) <= issue["criteria"].keys():
             errors.append(f"Invalid authorization or criteria for {name}.")
     for c in clauses:

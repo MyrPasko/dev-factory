@@ -40,6 +40,7 @@ class Assignment(Model):
     repo: Identifier
     criteria: Annotated[list[Identifier], Field(min_length=1)]
     task: Text
+    requires: list[Identifier] = []
 
 
 class Plan(Model):
@@ -89,6 +90,16 @@ class Review(Model):
         return self
 
 
+class ContractGap(Model):
+    verdict: Literal["contract_gap"]
+    reason: Text
+
+
+class ReuseDecision(Model):
+    verdict: Literal["adopt", "implement"]
+    reason: Text
+
+
 class Coverage(Model):
     verdict: Literal["covered", "gap", "plan_gap"]
     evidence: dict[Identifier, Text]
@@ -122,7 +133,7 @@ class Stop(Model):
 PRODUCT_PLAN = TypeAdapter(ProductPlan | Clarification | Dependency | Stop)
 
 RESPONSES = {
-    role: TypeAdapter(result | Clarification | Dependency | Stop)
+    role: TypeAdapter(result | Clarification | Dependency | Stop | ContractGap)
     for role, result in {
         "planner": Plan,
         "plan_evaluator": Decision,

@@ -2,6 +2,7 @@ import fcntl
 import json
 import hashlib
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -14,7 +15,8 @@ class Store:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         file = self.root / "runs.sqlite"
         file.touch(mode=0o600, exist_ok=True)
-        self.db = sqlite3.connect(file, isolation_level=None)
+        self.file = file
+        self.connections = threading.local()
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS effects(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
@@ -23,6 +25,17 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(run TEXT, repo TEXT, sha TEXT, step TEXT,
                                               outcome TEXT, attempt INTEGER, version TEXT, evidence TEXT);
         """)
+
+    @property
+    def db(self):
+        if not hasattr(self.connections, "db"):
+            self.connections.db = sqlite3.connect(self.file, isolation_level=None, timeout=30)
+        return self.connections.db
+
+    def close_thread(self):
+        if hasattr(self.connections, "db"):
+            self.connections.db.close()
+            del self.connections.db
 
     def lock_path(self, run):
         return self.root / (hashlib.sha256(run.encode()).hexdigest() + ".lock")
@@ -61,6 +74,10 @@ class Store:
         self.db.execute(
             f"INSERT OR {sql} INTO effects VALUES(?,?,?)", (kind, identity, json.dumps(body))
         )
+
+    def get_effect(self, kind, identity):
+        row = self.db.execute("SELECT body FROM effects WHERE kind=? AND id=?", (kind, identity)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def event(self, state, step, outcome, evidence=""):
         self.db.execute(
