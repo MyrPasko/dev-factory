@@ -35,6 +35,7 @@ repository. The final JSON lists the tested commits and simulated PRs.
 demo=$(mktemp -d)
 python -m devfactory.cli "$demo" init
 python -m devfactory.cli "$demo" start DEMO-1 --product --id demo
+python -m devfactory.cli "$demo" wait demo
 python -m devfactory.cli "$demo" status demo
 ```
 

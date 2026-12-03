@@ -2,12 +2,13 @@
 
 ## Run and recover
 
-The controller takes an issue key and authorized assignments. The fixture launcher reads assignments and repository settings from the directory created by `init`. Each invocation opens the same local SQLite store. The CLI runs in the foreground. Another process can inspect status or resume an interrupted run after the writer exits.
+The controller takes an issue key and authorized assignments. The fixture launcher reads assignments and repository settings from the directory created by `init`. Each invocation opens the same local SQLite store. The default launcher hands a per-run lock to a detached controller. Use `wait` for a terminal result and `attach --follow` for replayable events. A second monitor can join by run ID. `start --foreground` remains available.
 
 ```sh
 single=$(mktemp -d)
 python -m devfactory.cli "$single" init
 python -m devfactory.cli "$single" start DEMO-1 --repo web --id single
+python -m devfactory.cli "$single" wait single
 python -m devfactory.cli "$single" status single
 ```
 
