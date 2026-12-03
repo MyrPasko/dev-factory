@@ -18,7 +18,7 @@ from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .edits import InvalidBatch
-from . import planning, delegation, repository_gate, joint
+from . import planning, delegation, repository_gate, joint, acceptance
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -43,7 +43,7 @@ from .contracts import (
 )
 
 REPO_NODES = ["preflight", *ROLES, "apply", "unit", "publish"]
-PRODUCT_NODES = ["preflight", "planner", "plan_evaluator", "delegate", "integrate", "publish"]
+PRODUCT_NODES = ["preflight", "planner", "plan_evaluator", "delegate", "integrate", "reviewer", "publish"]
 MUTATORS = {"executor", "test_writer", "polisher"}
 WORKFLOW = digest({p.name: p.read_text() for p in sorted(Path(__file__).parent.glob("*.py"))})
 
@@ -529,6 +529,9 @@ class Controller:
         shared = s["kind"] == "product" and s.get("prepared_revision")
         if shared and role in ("planner", "plan_evaluator"):
             schema = planning.PROPOSAL if role == "planner" else planning.EVALUATION
+        product_review = shared and role == "reviewer"
+        if product_review:
+            schema = acceptance.SCHEMA
         choosing = role == "reviewer" and s.get("choose_reuse")
         if choosing:
             schema = TypeAdapter(ReuseDecision)
@@ -539,7 +542,14 @@ class Controller:
             binding = delegation.inputs(s.get("contract"), s["assignments"][0], s["issue"])
             request["compatible"] = offered["base"] == s["base"] and offered.get("inputs") == binding
             request["candidate"] = offered["sha"]
-        if role == "reviewer":
+        if product_review:
+            cached, _ = acceptance.current(s)
+            pending = sorted(acceptance.expected(s) - cached.keys())
+            if not pending:
+                self._finish_review(s, [])
+                return
+            request.update(outstanding=pending, joint=s["checked"], verified_claims=list(cached.values()))
+        if role == "reviewer" and s["kind"] == "repository":
             cfg = self.profile["repos"][s["repo"]]
             request["scheduled_checks"] = ["vitest", "typecheck", "lint"] if "web_gate" in cfg else ["unit"]
             request["polish_change"] = s.get("polish_change")
@@ -567,6 +577,12 @@ class Controller:
                 cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 if shared:
                     sources = s["manifest"]["members"]
+                    if product_review:
+                        current_revisions = s["checked"]["inputs"]["revisions"]
+                        sources = {n: {**m, "sha": current_revisions[n]} for n, m in sources.items()}
+                        (cwd / "joint-evidence.json").write_text(json.dumps(s["checked"]))
+                        (cwd / "repository-gates.json").write_text(json.dumps(
+                            {c["repo"]: c["checked"] for c in self._members(s)}))
                     request["sources"] = {n: {"sha": m["sha"], "access": m["access"]} for n, m in sources.items()}
                     for name, member in sources.items():
                         bare = self.store.root / "git" / s["id"] / name
@@ -584,6 +600,8 @@ class Controller:
                             session["sent"] = True
                             self.store.save(s)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                        if product_review:
+                            acceptance.validate(s, out)
                         if role == "requirements" and "evidence" in out and isinstance(out["evidence"], dict):
                             expected = set(s["assignments"][0]["criteria"])
                             supplied = set(out["evidence"])
@@ -620,7 +638,9 @@ class Controller:
                 pause(s, "invalid_result", role)
                 return
         verdict = out["verdict"]
-        if choosing:
+        if product_review:
+            self._finish_review(s, out["claims"])
+        elif choosing:
             if verdict == "adopt" and request["compatible"]:
                 offered = s["reuse_offer"]["sha"]
                 repository = self._repo(s).path
@@ -950,7 +970,7 @@ class Controller:
                 s.setdefault("joint_history", []).append(check)
                 self.store.event(s, "integration", "passed" if check["passed"] else "failed", "check/integration")
                 if check["passed"]:
-                    move(s, "publish")
+                    move(s, "reviewer")
                 elif check["failure"]["kind"] == "repository":
                     self._repair_child(s, children[check["failure"]["repo"]], check["failure"])
                 else:
@@ -974,6 +994,18 @@ class Controller:
             else:
                 pause(s, "integration_failed", "integrate", s["checked"])
 
+    def _finish_review(self, state, claims):
+        route, detail = acceptance.conclude(self, state, claims)
+        if route in ("publish", "integrate"):
+            move(state, route)
+        elif route == "code_defect":
+            self._repair_child(state, self.status(state["children"][detail["repo"]]), detail)
+        elif route == "contract_defect":
+            state.update(feedback=detail)
+            move(state, "planner")
+        else:
+            pause(state, route, "reviewer", detail)
+
     def _repair_child(self, state, child, feedback):
         child.update(status="running", next="executor", reason=None, detail=None, checked={},
                      gate_repair=True, feedback=feedback)
@@ -989,6 +1021,11 @@ class Controller:
             not s["checked"].get("passed") or s["checked"].get("revisions") != revisions
         ):
             raise ValueError("missing integration evidence for candidate set")
+        if s["kind"] == "product" and s.get("prepared_revision"):
+            cached, _ = acceptance.current(s)
+            if (not s.get("story_review", {}).get("accepted") or
+                    s["story_review"]["binding"] != s["checked"]["binding"] or cached.keys() != acceptance.expected(s)):
+                raise ValueError("story approval is missing for the tested candidate set")
         for c in members:
             repo = self._repo(c)
             if (

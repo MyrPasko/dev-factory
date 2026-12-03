@@ -141,6 +141,7 @@ def main():
                     "manifest",
                     "saved",
                     "checked",
+                    "story_review",
                     "publications",
                     "version",
                 )

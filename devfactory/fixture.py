@@ -41,6 +41,16 @@ class ScriptedWorker:
                        for key, value in request["issue"]["criteria"].items()]
             return dict(verdict="propose", contract="The API returns an items array.", steps=["Implement and observe the item list."],
                         evidence=["Pinned source and tests"], assignments=assignments, clauses=clauses, affected=names)
+        if scope == "product" and role == "reviewer":
+            checks = request["joint"]["evidence"]["scenarios"]
+            claims = []
+            for criterion, fact in request["outstanding"]:
+                matching = [name for name, row in checks.items() if fact in row["facts"]]
+                claims.append(dict(criterion=criterion, fact=fact, scenarios=matching,
+                                   decision="proven" if matching else "missing",
+                                   reason="Observed in the named scenario." if matching else "The observation is missing.",
+                                   check=None if matching else fact))
+            return {"verdict": "assess", "claims": claims}
         if role == "planner":
             contract = (
                 {"contract": "The API returns an object with an items array of strings."}
@@ -63,7 +73,8 @@ class ScriptedWorker:
         if role == "reviewer":
             return {"verdict": "pass", "findings": []}
         if role == "requirements":
-            return {"verdict": "covered", "evidence": {"AC1": "candidate source and assigned check"}}
+            return {"verdict": "covered", "evidence": {c: "candidate source and assigned check"
+                                                    for c in request["assignments"][0]["criteria"]}}
         return {"verdict": "complete", "edits": [], "evidence": ["Reviewed assigned files."]}
 
 

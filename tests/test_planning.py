@@ -50,4 +50,7 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(result["status"],"done")
             self.assertEqual([h["verdict"] for h in result["history"] if h["role"]=="plan_evaluator"],
                              ["revise","revise","revise","accept"])
-            self.assertEqual(len({sha for _,sha in seen}),1)
+            planning = {sha for role, sha in seen if role in ("planner", "plan_evaluator")}
+            self.assertEqual(planning, {result["initial_git"]["api"]})
+            self.assertEqual([sha for role, sha in seen if role == "reviewer"],
+                             [result["checked"]["revisions"]["api"]])
