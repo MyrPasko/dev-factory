@@ -14,6 +14,7 @@ from pathlib import Path
 from .privacy import disable_exports
 from .store import Store
 from .journal import operation
+from .prepared import PreparedStory
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -143,6 +144,11 @@ class Controller:
             children={},
             assignment_index=0,
         )
+        if issue.get("source") == "purifier":
+            s["prepared_revision"] = issue["revision"]
+            s["revision_history"] = {issue["revision"]: issue["fingerprint"]}
+            s["initial_git"] = {name: git(self.profile["repos"][name]["source"], "rev-parse",
+                                           "refs/heads/" + self.profile["repos"][name]["base"]) for name in names}
         if kind == "repository":
             s["repo"] = names[0]
             cfg = self.profile["repos"][s["repo"]]
@@ -169,16 +175,16 @@ class Controller:
         self.store.save(s)
         return s
 
-    def start(self, key, assignments, *, product=False, run=None):
+    def start(self, key, assignments, *, product=False, run=None, prepared=None):
         run = run or uuid.uuid4().hex
         TypeAdapter(Identifier).validate_python(run)
         with self.store.exclusive(run):
-            s = self.prepare(run, key, assignments, product=product)
+            s = self.prepare(run, key, assignments, product=product, prepared=prepared)
             return self._drive(s)
 
-    def prepare(self, run, key, assignments, *, product):
+    def prepare(self, run, key, assignments, *, product, prepared=None):
         TypeAdapter(Identifier).validate_python(run)
-        issue = self.jira.read(key)
+        issue = PreparedStory.model_validate(prepared).snapshot(key) if prepared is not None else self.jira.read(key)
         s = self._new(run, "product" if product else "repository", issue, assignments)
         self._intake(s, issue)
         self.store.save(s)
@@ -200,7 +206,12 @@ class Controller:
 
     def _question(self, s, question):
         identity = digest([s["issue"]["fingerprint"], question])
-        self.jira.clarify(s["key"], identity, question)
+        if s.get("prepared_revision"):
+            if question["impact"] == "material":
+                s["blocked"] = dict(id=identity, revision=s["prepared_revision"], question=question,
+                                    source=question["evidence"], scope=s.get("repo") or "product")
+        else:
+            self.jira.clarify(s["key"], identity, question)
         if question not in s["questions"]:
             s["questions"].append(question)
 
@@ -219,6 +230,8 @@ class Controller:
         return digest([issue["criteria"].get(criterion), answers])
 
     def _fresh(self, s):
+        if s.get("prepared_revision"):
+            return True
         issue = self.jira.read(s["key"])
         if not self._intake(s, issue):
             return False
@@ -226,6 +239,28 @@ class Controller:
             pause(s, "requirements_changed", "planner")
             return False
         return True
+
+    def supply(self, state, prepared):
+        issue = PreparedStory.model_validate(prepared).snapshot(state["key"])
+        if issue["fingerprint"] == state["issue"]["fingerprint"]:
+            return False
+        blocked = state.get("blocked")
+        if not blocked or state["status"] != "paused" or blocked["id"] not in issue["resolves"]:
+            raise ValueError("revision does not resolve this run's open question")
+        criterion = blocked["question"]["criterion"]
+        if (criterion not in issue["criteria"] or issue["revision"] in state["revision_history"]
+                or self._criterion_evidence(issue, criterion) == self._criterion_evidence(state["issue"], criterion)):
+            raise ValueError("expected a new revision with a relevant criterion or decision")
+        state["revision_history"][issue["revision"]] = issue["fingerprint"]
+        state.pop("blocked", None)
+        state.pop("blocked_criterion", None)
+        state.update(issue=issue, prepared_revision=issue["revision"], reason=None, detail=None,
+                     status="running", next="planner", checked={}, publications={}, assignment_index=0)
+        if state["kind"] == "repository":
+            state["assignments"][0]["criteria"] = list(issue["criteria"])
+        self._intake(state, issue)
+        self.store.save(state)
+        return state["status"] == "running"
 
     def resume(self, run):
         with self.store.exclusive(run):
@@ -239,7 +274,9 @@ class Controller:
             raise ValueError("workflow or profile changed since checkpoint")
         if s["status"] in ("done", "ready", "frozen") or s.get("reason") in ("scope_decision", "product_planner_timeout"):
             return s
-        issue = self.jira.read(s["key"])
+        if s.get("prepared_revision") and s.get("blocked"):
+            return s
+        issue = s["issue"] if s.get("prepared_revision") else self.jira.read(s["key"])
         if not self._intake(s, issue):
             self.store.save(s)
             return s
@@ -330,7 +367,7 @@ class Controller:
                 if existing["assignments"] != assignments:
                     raise ValueError("continuation is already bound to other assignments")
                 return self._resume(existing)
-            issue = self.jira.read(s["key"])
+            issue = s["issue"] if s.get("prepared_revision") else self.jira.read(s["key"])
             if any(q["impact"] == "material" for q in issue["questions"]):
                 # Keep the original scope decision available once the PM resolves it.
                 for q in issue["questions"]:
@@ -634,6 +671,7 @@ class Controller:
                 pause(s, "worker_clarification", "delegate", child["id"])
                 return
             del child["blocked_criterion"]
+            child.pop("blocked", None)
         if (
             child["issue"]["fingerprint"] != s["issue"]["fingerprint"]
             or child.get("contract") != s["contract"]
@@ -654,6 +692,8 @@ class Controller:
         child = self._resume(child)
         s["children"][a["repo"]] = child_id
         if child["status"] != "ready":
+            if child.get("blocked"):
+                s["blocked"] = child["blocked"]
             pause(s, child.get("reason") or "child_paused", "delegate", child["id"])
             return
         s["assignment_index"] += 1

@@ -152,6 +152,10 @@ def make_fixture(directory):
         "pm_ids": ["owner"],
         "comments": [],
     }
+    (root / "prepared").mkdir()
+    prepared = {k: issue[k] for k in ("type", "revision", "description", "criteria")}
+    prepared.update(key="DEMO-1", requirements=[issue["description"]])
+    (root / "prepared" / "DEMO-1.json").write_text(json.dumps(prepared, indent=2))
     for name, obj in {
         "profile": profile,
         "scripts": scripts,

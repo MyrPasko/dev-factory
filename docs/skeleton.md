@@ -54,3 +54,7 @@ Claude Code 2.1.326 was present. Its authentication status reported a signed-out
 ## Role configuration
 
 The fixture installs ten editable TOMLs in `roles/`. Set `role_configs` in the profile to the directory with your own files. Each scope/role specifies its system prompt, tools and an ordered document list for every participating repository. An empty list is valid. Missing documents pause with their path and revision. Set `worker.kind` to `claude` to run the CLI adapter. The adapter requests safe mode, disables skills and hooks, and uses strict MCP configuration. Effective managed policies require a compatibility check under the target identity.
+
+## Prepared story input
+
+Both CLI routes load `prepared/ISSUE.json`, or the file selected by `start --prepared FILE`. The file identifies the story and revision, requirements, criteria and approved decisions. A material question pauses the attempt and exposes its ID, criterion, source and blocked scope in status. Supply a revision with a relevant decision and the question ID in `resolves` using `resume RUN --prepared FILE`. The same revision can be delivered again. Legacy callers of the Python controller can still explicitly use the Jira port.

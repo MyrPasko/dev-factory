@@ -2,6 +2,9 @@ import argparse
 import json
 import uuid
 
+from pydantic import TypeAdapter
+from .contracts import Identifier
+from .prepared import authorized_assignments
 from .monitor import drive_owned, monitor, spawn
 from pathlib import Path
 
@@ -40,6 +43,7 @@ def main():
     scope.add_argument("--repo")
     scope.add_argument("--product", action="store_true")
     start.add_argument("--id")
+    start.add_argument("--prepared", type=Path)
     start.add_argument("--foreground", action="store_true")
     for action in ("wait", "attach"):
         watcher = sub.add_parser(action)
@@ -50,7 +54,10 @@ def main():
     child.add_argument("run")
     child.add_argument("descriptor", type=int)
     for name in ["status", "resume", "freeze", "continue-product"]:
-        sub.add_parser(name).add_argument("run")
+        action = sub.add_parser(name)
+        action.add_argument("run")
+        if name == "resume":
+            action.add_argument("--prepared", type=Path)
     journal = sub.add_parser("journal")
     journal.add_argument("run")
     journal.add_argument("--after", type=int, default=0)
@@ -71,16 +78,17 @@ def main():
         if args.action == "_drive":
             drive_owned(controller, args.run, args.descriptor)
             return 0
-        if args.action in ("start", "continue-product"):
-            assignments = json.loads((args.directory / "assignments.json").read_text())
         if args.action == "start":
-            selected = assignments if args.product else [a for a in assignments if a["repo"] == args.repo]
+            key = TypeAdapter(Identifier).validate_python(args.issue)
+            file = args.prepared or args.directory / "prepared" / (key + ".json")
+            prepared = json.loads(file.read_text())
+            selected = authorized_assignments(prepared, controller.profile["repos"] if args.product else [args.repo])
             if args.foreground:
-                state = controller.start(args.issue, selected, product=args.product, run=args.id)
+                state = controller.start(args.issue, selected, product=args.product, run=args.id, prepared=prepared)
             else:
                 run = args.id or uuid.uuid4().hex
                 with controller.store.exclusive(run) as lock:
-                    state = controller.prepare(run, args.issue, selected, product=args.product)
+                    state = controller.prepare(run, args.issue, selected, product=args.product, prepared=prepared)
                     if state["status"] == "running":
                         spawn(args.directory.resolve(), run, lock)
         elif args.action == "resume":
@@ -89,11 +97,22 @@ def main():
                     state = controller.status(args.run)
                     if state["parent"]:
                         raise ValueError("resume through the product run")
-                    if state["status"] in ("running", "paused"):
+                    if args.prepared:
+                        restart = controller.supply(state, json.loads(args.prepared.read_text()))
+                    else:
+                        restart = state["status"] in ("running", "paused") and not state.get("blocked")
+                    if restart:
                         spawn(args.directory.resolve(), args.run, lock)
             except BlockingIOError:
                 state = controller.status(args.run)
+                if args.prepared:
+                    from .prepared import PreparedStory
+                    incoming = PreparedStory.model_validate_json(args.prepared.read_text()).snapshot(state["key"])
+                    if incoming["fingerprint"] != state["issue"]["fingerprint"]:
+                        raise ValueError("active run owns a different revision")
         elif args.action == "continue-product":
+            original = controller.status(args.run)
+            assignments = authorized_assignments(original["issue"], controller.profile["repos"])
             state = controller.continue_product(args.run, assignments)
         else:
             state = getattr(controller, args.action)(args.run)
@@ -107,6 +126,9 @@ def main():
                     "reason",
                     "detail",
                     "sha",
+                    "blocked",
+                    "prepared_revision",
+                    "initial_git",
                     "saved",
                     "checked",
                     "publications",
