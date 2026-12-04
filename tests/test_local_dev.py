@@ -31,6 +31,9 @@ class LocalDevTests(unittest.TestCase):
         self.profile_file.write_text(json.dumps(self.cfg))
 
     def test_local_review_preserves_verified_commits_and_never_publishes(self):
+        self.story["description"] = "Display only the first item."
+        decision = dict(id="developer-compromise", criterion="AC1", outcome="Display each item.")
+        self.story["decisions"] = [decision]
         core = build(self.fixture)
         self.addCleanup(core.store.close_thread)
         observed = []
@@ -52,6 +55,10 @@ class LocalDevTests(unittest.TestCase):
             self.assertIsNone(ref(self.fixture / (repo + ".git"), candidate["branch"]))
         self.assertTrue(all(ROLE_INSTRUCTION in r["instruction"] and
                             r["verification"]["scenarios"] == ["display-items"] for r in observed))
+        for request in observed:
+            self.assertIn("takes precedence over conflicting descriptions, acceptance criteria", request["instruction"])
+            self.assertIn("while PO confirmation is pending", request["instruction"])
+            self.assertIn(decision, request["issue"]["decisions"])
         executor = next(r for r in observed if r["role"] == "executor")
         self.assertRegex(executor["verification"]["observation_markers"]["AC1"]["AC1-outcome"],
                          r"^TestFact[0-9a-f]{12}$")
