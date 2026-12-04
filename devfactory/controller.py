@@ -231,7 +231,7 @@ class Controller:
     def _resume(self, s):
         if self.version != s["version"]:
             raise ValueError("workflow or profile changed since checkpoint")
-        if s["status"] in ("done", "ready", "frozen") or s.get("reason") == "scope_decision":
+        if s["status"] in ("done", "ready", "frozen") or s.get("reason") in ("scope_decision", "product_planner_timeout"):
             return s
         issue = self.jira.read(s["key"])
         if not self._intake(s, issue):
@@ -353,10 +353,13 @@ class Controller:
                 if not check["passed"]:
                     s["feedback"] = {"failed_check": check}
                     pause(s, "unit_failed", "executor", check)
-                elif s["parent"]:
-                    s.update(status="ready", next=END)
                 else:
-                    move(s, "publish")
+                    for session in s.get("sessions", {}).values():
+                        session["closed"] = True
+                    if s["parent"]:
+                        s.update(status="ready", next=END)
+                    else:
+                        move(s, "publish")
             elif node == "delegate":
                 self._delegate(s)
             elif node == "integrate":
@@ -401,14 +404,36 @@ class Controller:
             schema=schema.json_schema(),
         )
 
+    def _session(self, s, role):
+        if s["kind"] != "repository" or role not in {"executor", "reviewer", "test_writer", "requirements"}:
+            return None
+        sessions = s.setdefault("sessions", {})
+        current = sessions.get(role)
+        fresh = current is None or current.get("closed")
+        if role == "requirements" and current and current.get("sha") != s["sha"]:
+            fresh = current.get("verdict") != "gap"
+        if fresh:
+            current = sessions[role] = {"id": str(uuid.uuid4()), "sent": False, "sha": s["sha"]}
+            self.store.save(s)
+        return current
+
     def _role(self, s, role):
         if not self._fresh(s):
             return
         schema = PRODUCT_PLAN if role == "planner" and s["kind"] == "product" else RESPONSES[role]
         request = self._request(s, role, schema)
+        session = self._session(s, role)
+        product_planner = s["kind"] == "product" and role == "planner"
+        if product_planner:
+            request["timeout_seconds"] = 900
         with ExitStack() as stack:
             if s["kind"] == "repository":
-                cwd = stack.enter_context(self._repo(s).checkout(s["sha"]))
+                repo = self._repo(s)
+                if session:
+                    cwd = repo.session_checkout(self.store.root / "sessions" / session["id"], s["sha"])
+                    request["diff"] = git(cwd, "diff", session["sha"], s["sha"])
+                else:
+                    cwd = stack.enter_context(repo.checkout(s["sha"]))
                 request["changed_paths"] = git(
                     cwd, "diff", "--name-only", s["base"], s["sha"]
                 ).splitlines()
@@ -418,9 +443,26 @@ class Controller:
                 cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             for attempt in range(3):
                 try:
-                    with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]):
+                    with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:
+                        if session:
+                            request["session"] = {"id": session["id"], "resume": session["sent"]}
+                            call["session"] = session["id"]
+                            session["sent"] = True
+                            self.store.save(s)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                    if session:
+                        session.update(sha=s["sha"], verdict=out["verdict"])
                     break
+                except subprocess.TimeoutExpired:
+                    if not product_planner:
+                        raise
+                    s["planner_timeouts"] = s.get("planner_timeouts", 0) + 1
+                    if s["planner_timeouts"] >= 2:
+                        pause(s, "product_planner_timeout", role, "Two planner calls timed out; operator decision required.")
+                    else:
+                        move(s, role)
+                    self.store.save(s)
+                    return
                 except (ValidationError, json.JSONDecodeError, KeyError):
                     self.store.event(s, role, "invalid_result", f"schema/{role}/{attempt + 1}")
                     request["validation_feedback"] = (
