@@ -17,6 +17,8 @@ class Store:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS effects(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
+            CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, run TEXT, body TEXT);
+            CREATE INDEX IF NOT EXISTS calls_run ON calls(run,id);
             CREATE TABLE IF NOT EXISTS events(run TEXT, repo TEXT, sha TEXT, step TEXT,
                                               outcome TEXT, attempt INTEGER, version TEXT, evidence TEXT);
         """)
@@ -56,3 +58,7 @@ class Store:
                 evidence,
             ),
         )
+
+    def calls(self, run, after=0):
+        rows = self.db.execute("SELECT id,body FROM calls WHERE run=? AND id>? ORDER BY id", (run, after))
+        return [{**json.loads(body), "id": identity} for identity, body in rows]

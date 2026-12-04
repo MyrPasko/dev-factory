@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .privacy import disable_exports
 from .store import Store
+from .journal import operation
 
 disable_exports()
 
@@ -62,10 +63,15 @@ class Controller:
         self.jira, self.delivery, self.worker = jira, delivery, worker
         self.context = context or LocalContext(profile.get("context", []))
         self.version = digest([WORKFLOW, profile, ROLES])
+        self.versions = dict(controller=WORKFLOW, profile=digest(profile), roles=digest(ROLES),
+                             verifier=digest([profile.get("integration"), {k: v.get("unit") for k, v in profile["repos"].items()}]))
         self.graphs = {
             kind: self._graph(kind, nodes)
             for kind, nodes in (("repository", REPO_NODES), ("product", PRODUCT_NODES))
         }
+
+    def _operation(self, state, kind, name, reason, **kwargs):
+        return operation(self.store, state, kind, name, reason, self.versions, **kwargs)
 
     def _graph(self, kind, nodes):
         graph = StateGraph(dict)
@@ -78,7 +84,9 @@ class Controller:
         for name in nodes:
 
             def advance(state, node=name):
-                self._step(state, node)
+                with self._operation(state, "step", node, "graph transition") as call:
+                    self._step(state, node)
+                    call["outcome"] = state.get("reason") or state["next"]
                 self.store.save(state)
                 return state
 
@@ -177,7 +185,8 @@ class Controller:
         if self.version != s["version"]:
             raise ValueError("workflow or profile changed since checkpoint")
         self.store.save(s)
-        with tracing_context(enabled=False):
+        with self._operation(s, "controller", "drive", s["next"]) as call, tracing_context(enabled=False):
+            call["unobserved"] = ["interactive_session", "nested_agents", "worker_tools"]
             return self.graphs[s["kind"]].invoke(s, {"recursion_limit": 500, "callbacks": []})
 
     def _question(self, s, question):
@@ -395,7 +404,8 @@ class Controller:
                 cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             for attempt in range(3):
                 try:
-                    out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                    with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]):
+                        out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
                     break
                 except (ValidationError, json.JSONDecodeError, KeyError):
                     self.store.event(s, role, "invalid_result", f"schema/{role}/{attempt + 1}")
@@ -609,7 +619,10 @@ class Controller:
         cfg = self.profile["repos"][s["repo"]]
         with repo.checkout(s["sha"]) as path:
             sha = git(path, "rev-parse", "HEAD")
-            code = self._command(cfg["unit"], path, dict(os.environ))
+            with self._operation(s, "command", "unit", "repository gate", sha=sha) as call:
+                code = self._command(cfg["unit"], path, dict(os.environ))
+                call["exit"] = code
+                call["outcome"] = "passed" if code == 0 else "failed"
             clean = not git(path, "status", "--porcelain", "--untracked-files=no")
             passed = code == 0 and clean and sha == git(path, "rev-parse", "HEAD")
             self.store.event(s, "unit", "passed" if passed else "failed", "check/unit")
@@ -644,7 +657,10 @@ class Controller:
                 path = stack.enter_context(repo.checkout(child["sha"]))
                 trees[name], revisions[name] = str(path), git(path, "rev-parse", "HEAD")
             env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees))
-            code = self._command(cfg["argv"], trees[cfg["cwd"]], env)
+            with self._operation(s, "command", "integration", "joint gate", sha=revisions) as call:
+                code = self._command(cfg["argv"], trees[cfg["cwd"]], env)
+                call["exit"] = code
+                call["outcome"] = "passed" if code == 0 else "failed"
             clean = all(
                 not git(path, "status", "--porcelain", "--untracked-files=no")
                 and git(path, "rev-parse", "HEAD") == revisions[name]
