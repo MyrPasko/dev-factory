@@ -2,10 +2,10 @@
 
 import json
 import os
-import subprocess
 
 from .adapters import git, ref
 from .contracts import digest
+from .journal import run_process
 from .privacy import local_environment
 
 
@@ -49,8 +49,8 @@ def observed_artifacts(controller, state, spec, heads):
         return {}
     env = local_environment(os.environ)
     env["DEV_FACTORY_RELEASE_HEADS"] = json.dumps(heads)
-    result = subprocess.run(command, cwd=controller.store.root.parent, env=env,
-                            capture_output=True, text=True, timeout=90, check=True)
+    result = run_process("artifact_observer", "release", command, cwd=controller.store.root.parent, env=env,
+                         capture_output=True, text=True, timeout=90, check=True)
     data = json.loads(result.stdout)
     if not isinstance(data, dict) or not data.keys() <= state["manifest"]["members"].keys():
         raise ValueError("invalid release artifact observation")

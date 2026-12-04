@@ -3,6 +3,16 @@
 import os
 
 
+# Claude exports these bindings to its shell tools, hooks and subprocesses.
+_PARENT_SESSION = {
+    "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_PARENT_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_TASK_LIST_ID", "CLAUDE_ENV_FILE", "CLAUDE_PROJECT_DIR",
+    "TRACEPARENT", "TRACESTATE", "BAGGAGE", "traceparent", "tracestate", "baggage", "BETA_TRACING_ENDPOINT",
+}
+
+
 def local_environment(parent):
     env = {k: v for k, v in parent.items() if not k.startswith(("LANGSMITH_", "LANGCHAIN_", "OTEL_"))}
     port = int(parent.get("DEV_FACTORY_TRACE_PROBE_PORT", "9"))
@@ -19,9 +29,17 @@ def local_environment(parent):
         TRACE_TO_LANGSMITH="false",
         CLAUDE_CODE_ENABLE_TELEMETRY="0",
         DISABLE_TELEMETRY="1",
+        ENABLE_BETA_TRACING_DETAILED="0",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
         OTEL_SDK_DISABLED="true",
     )
+    return env
+
+
+def worker_environment(parent):
+    env = local_environment(parent)
+    for key in _PARENT_SESSION:
+        env.pop(key, None)
     return env
 
 

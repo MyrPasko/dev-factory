@@ -1,14 +1,12 @@
 import json
-import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from devfactory.cli import build
 from devfactory.fixture import make_fixture
+from devfactory.journal import record_usage
 from devfactory.roles import RoleConfigError, RoleConfigs
 from devfactory.workers import ClaudeWorker
 
@@ -24,21 +22,17 @@ class RoleTests(unittest.TestCase):
             config.write_text(data)
             (root / "web" / "CLAUDE.md").write_text("parent canary")
             observed = []
-            def intercept(argv, **kwargs):
-                payload = json.loads(kwargs["input"])
+            def intercept(argv, payload, *args):
                 observed.append((argv, payload))
-                return subprocess.CompletedProcess(argv, 0, json.dumps({
+                result = {
                     "subtype": "success", "modelUsage": {argv[argv.index("--model")+1].split("[")[0]: {}},
                     "structured_output": {"response": {
-                        "verdict": "needs_human", "reason": "captured"}}}))
+                        "verdict": "needs_human", "reason": "captured"}}}
+                record_usage(result)
+                return 0, result, False
             driver = build(root, ClaudeWorker("probe"))
-            real_run = subprocess.run
-            def dispatch(argv, *args, **kwargs):
-                if argv[0] == "probe":
-                    return intercept(argv, **kwargs)
-                return real_run(argv, *args, **kwargs)
             assignments = json.loads((root / "assignments.json").read_text())
-            with patch("subprocess.run", side_effect=dispatch):
+            with patch("devfactory.workers.invoke", side_effect=intercept):
                 standalone = driver.start("DEMO-1", assignments[:1])
                 product_job = driver.start("DEMO-1", assignments, product=True)
             repo, product = observed
@@ -91,8 +85,8 @@ class RoleTests(unittest.TestCase):
             worker = ClaudeWorker("probe", model="claude-opus-5-5", effort="high")
             request = dict(schema={"type":"object"}, instruction="Synthetic.", model="claude-sonnet-5-5",
                            effort="max", session={"id":"same", "resume":True})
-            answer = json.dumps({"subtype":"success", "structured_output":{"response":{}}})
-            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, answer, "")) as invoke:
+            answer = {"subtype":"success", "structured_output":{"response":{}}}
+            with patch("devfactory.workers.invoke", return_value=(0, answer, False)) as invoke:
                 worker.run("polisher", request, root)
             argv = invoke.call_args.args[0]
             self.assertEqual(argv[argv.index("--model")+1], "claude-opus-5-5")

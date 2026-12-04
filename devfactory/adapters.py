@@ -11,6 +11,7 @@ from typing import Protocol
 
 from .contracts import Delete, Question, digest
 from .edits import validate_batch
+from .journal import run_process
 
 
 class Jira(Protocol):
@@ -71,7 +72,12 @@ class FixtureJira:
 
 
 def git(path, *args):
-    proc = subprocess.run(
+    # Git options, ref names, paths and remote URLs may contain private data.
+    verbs = {"add", "cat-file", "check-ref-format", "checkout", "clean", "clone", "commit", "diff",
+             "fetch", "for-each-ref", "init", "ls-files", "ls-remote", "ls-tree", "merge-base", "push",
+             "rev-parse", "show", "status", "symbolic-ref", "update-ref", "bundle"}
+    verb = next((arg for arg in args if arg in verbs), "other")
+    proc = run_process("git", verb,
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(path), *map(str, args)],
         capture_output=True,
         text=True,
@@ -134,7 +140,8 @@ class GitRepo:
             entry, _, exact = row.partition("\t")
             if exact.rstrip("\0") != name or not entry.startswith(("100644 blob ", "100755 blob ")):
                 continue
-            raw = subprocess.check_output(["git", "-C", self.path, "cat-file", "blob", entry.split()[-1]])
+            raw = run_process("git", "cat-file", ["git", "-C", self.path, "cat-file", "blob", entry.split()[-1]],
+                              stdout=subprocess.PIPE, check=True).stdout
             try:
                 blobs[name] = raw.decode()
             except UnicodeDecodeError:

@@ -1,9 +1,6 @@
 import json
-import os
-import subprocess
-
-from .journal import active, record_usage
-from .privacy import local_environment
+from .journal import active, persist
+from .worker_stream import invoke
 
 
 class ClaudeWorker:
@@ -35,7 +32,8 @@ class ClaudeWorker:
             self.executable,
             "-p",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "--json-schema",
             json.dumps(schema),
             *self._session_args(request.get("session")),
@@ -59,22 +57,23 @@ class ClaudeWorker:
         call = active.get()
         if call is not None:
             call.update(requested_model=model, requested_effort=effort)
+            persist(call)
         payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session", "model", "effort")}
         session = request.get("session") or {}
-        def invoke(command, data):
-            return subprocess.run(command, input=json.dumps(data), cwd=checkout, text=True,
-                                  capture_output=True, timeout=request.get("timeout_seconds", self.timeout),
-                                  env=local_environment(os.environ))
+        timeout = request.get("timeout_seconds", self.timeout)
+        tools = args[args.index("--tools") + 1].split(",")
         delta = {k: v for k, v in payload.items() if k not in ("context", "prior")}
-        proc = invoke(args, delta if session.get("resume") else payload)
+        resume = session.get("resume", False)
+        code, envelope, missing = invoke(args, delta if resume else payload, checkout, timeout, tools,
+                                         "resume" if resume else "new")
         # A previous process may have died before the CLI persisted its first turn.
-        if proc.returncode and session.get("resume") and "no conversation found" in (proc.stderr + proc.stdout).lower():
+        if code and resume and missing:
             args[args.index("--resume")] = "--session-id"
-            proc = invoke(args, payload)
-        if proc.returncode:
-            raise RuntimeError(f"worker exited with status {proc.returncode}")
-        envelope = json.loads(proc.stdout)
-        record_usage(envelope)
+            code, envelope, _ = invoke(args, payload, checkout, timeout, tools, "session_recovery")
+        if code:
+            raise RuntimeError(f"worker exited with status {code}")
+        if envelope is None:
+            raise json.JSONDecodeError("worker omitted its JSON result", "", 0)
         if envelope.get("is_error") or envelope.get("subtype") != "success":
             raise RuntimeError("unsuccessful CLI result")
         return envelope["structured_output"]["response"]

@@ -12,6 +12,12 @@ from .contracts import digest
 from .measure import measure
 
 
+def observation_markers(prefix, clauses):
+    return {clause["criterion"]: {
+        fact: prefix + hashlib.sha256((clause["criterion"] + "\n" + fact).encode("utf-8")).hexdigest()[:12]
+        for fact in clause["observations"]} for clause in clauses}
+
+
 def file_digest(directory, name):
     path = (directory / name).resolve()
     if not path.is_relative_to(directory.resolve()) or not path.is_file():
@@ -94,7 +100,11 @@ def run(controller, state, trees, revisions, children, cfg):
         directory = Path(tmp)
         manifest = directory / "manifest.json"
         report = directory / "report.json"
-        manifest.write_text(json.dumps({**expected, "snapshot": state["manifest"]}))
+        observations = {c["criterion"]: c["observations"] for c in state["contract"]["clauses"]}
+        inputs = {**expected, "snapshot": state["manifest"], "observations": observations}
+        if spec.get("observation_marker_prefix"):
+            inputs["observation_markers"] = observation_markers(spec["observation_marker_prefix"], state["contract"]["clauses"])
+        manifest.write_text(json.dumps(inputs))
         env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees), DEV_FACTORY_INPUT=str(manifest),
                    DEV_FACTORY_REPORT=str(report), DEV_FACTORY_ARTIFACTS=tmp)
         with controller._operation(state, "command", "integration", "joint gate", sha=revisions) as call:

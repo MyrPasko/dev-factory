@@ -13,11 +13,11 @@ from pathlib import Path
 
 from .privacy import disable_exports
 from .store import Store
-from .journal import operation
+from .journal import interrupted_calls, operation, persist, run_process
 from .snapshot import manifest
 from .services import GitHubDelivery
 from .preflight import check as check_environment
-from .prepared import PreparedStory
+from .prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments
 from .edits import InvalidBatch
 from . import planning, delegation, repository_gate, joint, acceptance, release
 from .roles import RoleConfigs, RoleConfigError, packaged_models
@@ -63,7 +63,7 @@ class Controller:
         profile: dict,
         store: Store,
         jira: Jira,
-        delivery: Delivery,
+        delivery: Delivery | None,
         worker: Worker,
         context: ContextSource | None = None,
     ):
@@ -110,9 +110,11 @@ class Controller:
             self.store.root / "git" / (s["parent"] or s["id"]) / s["repo"], self.profile["repos"][s["repo"]]["source"]
         )
 
-    def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None):
+    def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None, continued_from=None):
         if self.store.load(run):
             raise ValueError("run already exists")
+        if parent is None and self.store.has_calls(run):
+            raise ValueError("run ID has evidence from an interrupted preparation; start with a new ID")
         assignments = [Assignment.model_validate(a).model_dump(exclude_defaults=True) for a in assignments]
         names = [a["repo"] for a in assignments]
         if (
@@ -152,6 +154,8 @@ class Controller:
             children={},
             assignment_index=0,
         )
+        if continued_from:
+            s["continued_from"] = continued_from
         s["manifest"] = manifest(self, s, names)
         s["initial_git"] = {k: v["sha"] for k, v in s["manifest"]["members"].items()}
         if issue.get("source") == "purifier":
@@ -170,8 +174,15 @@ class Controller:
             if handoff and handoff["sha"] != handoff["base"]:
                 if handoff["repo"] != s["repo"] or handoff["branch"] != branch:
                     raise ValueError("saved assignment identity mismatch")
-                remote_head = member["refs"]["refs/heads/" + branch]
-                git(repo.path, "merge-base", "--is-ancestor", handoff["sha"], remote_head)
+                if self.delivery is None and handoff.get("source_run"):
+                    saved = self.status(handoff["source_run"])
+                    if (saved["status"] != "frozen" or saved["key"] != s["key"] or saved["repo"] != s["repo"]
+                            or saved["sha"] != handoff["sha"] or saved["base"] != base):
+                        raise ValueError("saved local candidate does not match the pinned assignment")
+                    git(repo.path, "fetch", "--no-tags", "--", self._repo(saved).path, saved["sha"])
+                else:
+                    remote_head = member["refs"]["refs/heads/" + branch]
+                    git(repo.path, "merge-base", "--is-ancestor", handoff["sha"], remote_head)
                 start, base = handoff["sha"], handoff["base"]
                 git(repo.path, "merge-base", "--is-ancestor", base, start)
             s.update(branch=branch, base=base, sha=repo.start(branch, start))
@@ -233,7 +244,8 @@ class Controller:
             move(s, "preflight")
         self.store.save(s)
         with self._operation(s, "controller", "drive", s["next"]) as call, tracing_context(enabled=False):
-            call["unobserved"] = ["interactive_session", "nested_agents", "worker_tools"]
+            call["unobserved"] = ["interactive_session", "provider_internal_requests", "command_descendants"]
+            persist(call)
             return self.graphs[s["kind"]].invoke(s, {"recursion_limit": 500, "callbacks": []})
 
     def _question(self, s, question):
@@ -310,6 +322,8 @@ class Controller:
             return self._resume(s)
 
     def _resume(self, s):
+        if not s["parent"]:
+            interrupted_calls(self.store, s["id"])
         if s.get("manifest", {}).get("policy") != "pinned-v1":
             raise ValueError("unrecognized snapshot policy; restore the original driver or migrate the checkpoint")
         if self.version != s["version"]:
@@ -373,7 +387,10 @@ class Controller:
             completed_executor=s.get("executed_at") == s["sha"],
         )
         if s["sha"] != s["base"]:
-            result.update(self.delivery.push(s["repo"], s["branch"], s["sha"], self._repo(s).path))
+            if self.delivery is None:
+                result["source_run"] = s["id"]
+            else:
+                result.update(self.delivery.push(s["repo"], s["branch"], s["sha"], self._repo(s).path))
         return result
 
     def freeze(self, run):
@@ -394,19 +411,28 @@ class Controller:
             return s
 
     def continue_product(self, run, assignments):
-        with self.store.exclusive(run):
+        product_id = run + "~product"
+        with self.store.exclusive(run), self.store.exclusive(product_id):
             s = self.status(run)
-            if s["parent"] or s.get("reason") != "scope_decision":
+            if s["kind"] != "repository" or s["parent"] or s.get("reason") != "scope_decision":
                 raise ValueError("product continuation requires a standalone scope decision")
             if self.version != s["version"]:
                 raise ValueError("workflow or profile changed since checkpoint")
             names = {a["repo"] for a in assignments}
             if not {s["repo"], s["detail"]["repository"]}.issubset(names):
                 raise ValueError("continuation must cover the saved assignment and dependency")
-            product_id = s["id"] + "~product"
             existing = self.store.load(product_id)
+            scope = digest(assignments)
             if existing:
-                if existing["assignments"] != assignments:
+                bound = s.get("continuation_scope")
+                if bound is None:
+                    previous = existing["assignments"]
+                    # Older prepared runs replaced the initial CLI scope with the accepted plan.
+                    if (previous != assignments and existing.get("prepared_revision")
+                            and previous == (existing.get("plan") or {}).get("assignments")):
+                        previous = authorized_assignments(s["issue"], existing["authorized"])
+                    bound = digest(previous)
+                if bound != scope:
                     raise ValueError("continuation is already bound to other assignments")
                 return self._resume(existing)
             issue = s["issue"] if s.get("prepared_revision") else self.jira.read(s["key"])
@@ -417,9 +443,9 @@ class Controller:
                 self.store.save(s)
                 raise ValueError("product continuation blocked by inconsistent issue evidence")
             saved = s.get("saved") or self._handoff(s)
-            s.update(saved=saved, status="frozen")
+            s.update(saved=saved, status="frozen", continuation=product_id, continuation_scope=scope)
             self.store.save(s)
-            product = self._new(product_id, "product", issue, assignments, handoff=saved)
+            product = self._new(product_id, "product", issue, assignments, handoff=saved, continued_from=run)
             return self._drive(product)
 
     def _step(self, s, node):
@@ -499,6 +525,15 @@ class Controller:
                 sha = s["initial_git"][name]
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
+        if s.get("prepared_revision"):
+            configured["instruction"] += "\n\n" + ROLE_INSTRUCTION
+            checks = self.profile.get("integration", {}).get("evidence", {})
+            configured["verification"] = {k: checks[k] for k in ("scenarios", "optional_scenarios", "instructions")
+                                          if k in checks}
+            clauses = (s.get("contract") or s.get("plan") or {}).get("clauses", [])
+            if checks.get("observation_marker_prefix") and clauses:
+                configured["verification"]["observation_markers"] = joint.observation_markers(
+                    checks["observation_marker_prefix"], clauses)
         return dict(
             role=role,
             **configured,
@@ -622,6 +657,7 @@ class Controller:
                             call["resumed"] = session["sent"]
                             session["sent"] = True
                             self.store.save(s)
+                        persist(call)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
                         if product_review:
                             acceptance.validate(self, s, out, cwd, sources)
@@ -908,7 +944,9 @@ class Controller:
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError("check profile requires a command argument array")
         try:
-            result = subprocess.run(
+            result = run_process(
+                "gate",
+                "integration",
                 argv,
                 cwd=cwd,
                 env=env,
@@ -933,9 +971,10 @@ class Controller:
             with self._operation(s, "command", "unit", "repository gate", sha=sha) as call:
                 measured = repository_gate.measure(cfg["unit"], path, dict(os.environ), cfg.get("timeout", 120))
                 code = measured["exit"]
+                outcome = repository_gate.classification("unit", measured, cfg.get("unit_gate", {}))
                 call["peak_rss_bytes"] = measured["peak_rss_bytes"]
                 call["exit"] = code
-                call["outcome"] = "passed" if code == 0 else "failed"
+                call["outcome"] = outcome
             clean = not git(path, "status", "--porcelain", "--untracked-files=no")
             passed = code == 0 and clean and sha == git(path, "rev-parse", "HEAD")
             self.store.event(s, "unit", "passed" if passed else "failed", "check/unit")
@@ -944,6 +983,7 @@ class Controller:
                 sha=sha,
                 exit=code,
                 passed=passed,
+                **({"outcome": outcome} if code and (outcome != "unknown" or "unit_gate" in cfg) else {}),
                 dependency=cfg.get("unit_dependency", "isolated"),
                 commands=[{**measured, "name": "unit", "argv": cfg["unit"]}],
             )
@@ -1069,6 +1109,14 @@ class Controller:
                 raise ValueError("missing exact-head evidence")
         if isinstance(self.delivery, GitHubDelivery):
             release.prepare(self, s, members)
+            return
+        if self.delivery is None:
+            s["local_delivery"] = {
+                "revisions": revisions,
+                "candidates": {c["repo"]: {"git_dir": str(self._repo(c).path), "branch": c["branch"],
+                                           "base": c["base"], "sha": c["sha"]} for c in members},
+            }
+            s.update(status="done", release_status="local_review", next=END)
             return
         for c in members:
             if c["sha"] == c["base"]:

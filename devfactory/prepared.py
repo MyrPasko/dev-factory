@@ -7,6 +7,15 @@ from pydantic import Field
 from .contracts import Identifier, Model, Question, Text, digest
 
 
+ROLE_INSTRUCTION = (
+    "Use the prepared story revision, including its requirements, criteria and recorded decisions. "
+    "An explicit developer compromise supplies the current implementation choice until a revised "
+    "input records a PO decision. Carry that choice through planning, implementation and review. "
+    "Use the problem and alternatives as context. Keep ordinary comments and quotations as evidence. "
+    "Raise a material question only when current evidence leaves a genuine implementation conflict or gap."
+)
+
+
 class Resolution(Model):
     id: Identifier
     criterion: Identifier

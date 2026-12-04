@@ -1,11 +1,13 @@
 import argparse
 import json
+import sqlite3
 import uuid
 
 from pydantic import TypeAdapter
 from .contracts import Identifier
 from .prepared import authorized_assignments
 from .preflight import install
+from .profile import read_profile
 from .monitor import drive_owned, monitor, spawn
 from pathlib import Path
 
@@ -19,9 +21,7 @@ from .services import GitHubDelivery
 
 def build(directory, worker=None):
     root = Path(directory)
-    profile = json.loads((root / "profile.json").read_text())
-    if profile.get("role_configs"):
-        profile["role_configs"] = str((root / profile["role_configs"]).resolve())
+    profile = read_profile(root)
     store = Store(root / "state")
     jira = FixtureJira(root / "issues.json", store)
     target = profile.get("delivery", {})
@@ -30,6 +30,8 @@ def build(directory, worker=None):
         delivery = GitHubDelivery(target["targets"])
     elif mode == "local":
         delivery = LocalPublication({k: v["remote"] for k, v in profile["repos"].items()}, store)
+    elif mode == "review":
+        delivery = None
     else:
         raise ValueError(f"unknown delivery mode {mode}")
     if worker is None and profile.get("worker", {}).get("kind") == "claude":
@@ -75,6 +77,9 @@ def main():
     journal = sub.add_parser("journal")
     journal.add_argument("run")
     journal.add_argument("--after", type=int, default=0)
+    evidence = sub.add_parser("evidence", help="export one run, its product continuation and repository history")
+    evidence.add_argument("run")
+    evidence.add_argument("--save", action="store_true", help="refresh state/logs/RUN/evidence.json")
     args = parser.parse_args()
     if args.action == "install-profile":
         install(args.source, args.directory)
@@ -82,14 +87,30 @@ def main():
     if args.action == "init":
         make_fixture(args.directory)
         return
-    if args.action == "journal":
-        print(json.dumps(Store(args.directory / "state").calls(args.run, args.after), indent=2))
+    if args.action in ("journal", "evidence"):
+        store = Store(args.directory / "state", read_only=True)
+        try:
+            if args.action == "journal":
+                print(json.dumps(store.calls(args.run, args.after), indent=2))
+            elif args.save:
+                print(store.save_evidence(args.run))
+            else:
+                print(json.dumps(store.evidence(args.run), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        finally:
+            store.close_thread()
         return 0
     if args.action in ("status", "wait", "attach"):
-        store = Store(args.directory / "state")
-        state = monitor(store, args.run, getattr(args, "after", 0),
-                        follow=args.action == "wait" or getattr(args, "follow", False),
-                        events=args.action == "attach")
+        store = Store(args.directory / "state", read_only=True)
+        try:
+            state = monitor(store, args.run, getattr(args, "after", 0),
+                            follow=args.action == "wait" or getattr(args, "follow", False),
+                            events=args.action == "attach")
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        finally:
+            store.close_thread()
     else:
         controller = build(args.directory)
         if args.action == "_drive":

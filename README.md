@@ -49,6 +49,7 @@ demo records synthetic timings and resource usage.
 
 | Task | Start here |
 | --- | --- |
+| Install a versioned driver in Local Dev, open a Claude Code session and inspect a single pilot | [Local Dev operator commands](docs/local-dev.md) |
 | Understand the implemented graph, run checks or assess pilot readiness | [Skeleton and verification](docs/skeleton.md) |
 | Set up a checkout, change files or deliver a PR | [Contributing](CONTRIBUTING.md) |
 | Work as a coding agent | [Agent instructions](AGENTS.md) |
