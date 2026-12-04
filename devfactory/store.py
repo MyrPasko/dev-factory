@@ -1,5 +1,6 @@
 import fcntl
 import json
+import hashlib
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,11 +24,28 @@ class Store:
                                               outcome TEXT, attempt INTEGER, version TEXT, evidence TEXT);
         """)
 
+    def lock_path(self, run):
+        return self.root / (hashlib.sha256(run.encode()).hexdigest() + ".lock")
+
     @contextmanager
-    def exclusive(self):
-        with (self.root / "run.lock").open("a") as lock:
+    def exclusive(self, run):
+        with self.lock_path(run).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
+            yield lock
+
+    def active(self, run):
+        try:
+            with self.exclusive(run):
+                return False
+        except BlockingIOError:
+            return True
+
+    def stream(self, run, after):
+        prefix = run + "~repo~"
+        rows = self.db.execute(
+            "SELECT rowid,run,step,outcome,sha FROM events WHERE rowid>? "
+            "AND (run=? OR substr(run,1,?)=?) ORDER BY rowid", (after, run, len(prefix), prefix))
+        return [dict(cursor=i, run=r, step=n, outcome=o, sha=s) for i, r, n, o, s in rows]
 
     def load(self, run):
         row = self.db.execute("SELECT body FROM runs WHERE id=?", (run,)).fetchone()

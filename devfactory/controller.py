@@ -172,11 +172,17 @@ class Controller:
     def start(self, key, assignments, *, product=False, run=None):
         run = run or uuid.uuid4().hex
         TypeAdapter(Identifier).validate_python(run)
-        with self.store.exclusive():
-            issue = self.jira.read(key)
-            s = self._new(run, "product" if product else "repository", issue, assignments)
-            self._intake(s, issue)
+        with self.store.exclusive(run):
+            s = self.prepare(run, key, assignments, product=product)
             return self._drive(s)
+
+    def prepare(self, run, key, assignments, *, product):
+        TypeAdapter(Identifier).validate_python(run)
+        issue = self.jira.read(key)
+        s = self._new(run, "product" if product else "repository", issue, assignments)
+        self._intake(s, issue)
+        self.store.save(s)
+        return s
 
     def status(self, run):
         s = self.store.load(run)
@@ -222,7 +228,7 @@ class Controller:
         return True
 
     def resume(self, run):
-        with self.store.exclusive():
+        with self.store.exclusive(run):
             s = self.status(run)
             if s["parent"]:
                 raise ValueError("resume through the product run")
@@ -292,7 +298,7 @@ class Controller:
         return result
 
     def freeze(self, run):
-        with self.store.exclusive():
+        with self.store.exclusive(run):
             s = self.status(run)
             if self.version != s["version"]:
                 raise ValueError("workflow or profile changed since checkpoint")
@@ -309,7 +315,7 @@ class Controller:
             return s
 
     def continue_product(self, run, assignments):
-        with self.store.exclusive():
+        with self.store.exclusive(run):
             s = self.status(run)
             if s["parent"] or s.get("reason") != "scope_decision":
                 raise ValueError("product continuation requires a standalone scope decision")
