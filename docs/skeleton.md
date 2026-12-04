@@ -83,7 +83,9 @@ A prepared product keeps one Claude conversation and working directory per role 
 Both CLI routes load `prepared/ISSUE.json`, or the file selected by `start --prepared FILE`. The file identifies the story and revision, requirements, criteria and approved decisions. A material question pauses the attempt and exposes its ID, criterion, source and blocked scope in status. Supply a revision with a relevant decision and the question ID in `resolves` using `resume RUN --prepared FILE`. The same revision can be delivered again. Legacy callers of the Python controller can still explicitly use the Jira port.
 
 The [Purifier handoff design](design.md#purifier-handoff) specifies the upstream
-YAML attachment. The current CLI reads a local prepared JSON file.
+YAML attachment. The [product planning evidence implementation plan](product-planning-evidence-implementation.md)
+covers Figma and screenshot access and the evidence checks before delegation.
+The current CLI reads a local prepared JSON file.
 
 ## Attempt snapshot
 

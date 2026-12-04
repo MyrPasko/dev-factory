@@ -4,10 +4,10 @@ Extend the V2-05 Purifier handoff, V2-07 preflight and V2-08 product planning
 slices. Include the end-to-end checks in V2-16. The
 [workflow design](design.md#purifier-handoff) defines the requirements.
 
-The v2 implementation baseline uses a local prepared JSON file. Its Product
-Planner already has Claude Code's `Read` tool. Wiring story attachments into its
-workspace and resolving Figma links through a read-only MCP are implementation
-work.
+The current CLI consumes a [local prepared JSON file](skeleton.md#prepared-story-input).
+Product Planner already has Claude Code's `Read` tool. Wiring story attachments
+into its workspace and resolving Figma links through a read-only MCP are
+implementation work.
 
 ## 1. Prepare and resolve requirements in Purifier
 
