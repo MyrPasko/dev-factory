@@ -34,8 +34,9 @@ class ClaudeWorker:
             "--no-session-persistence",
             "--safe-mode",
             "--strict-mcp-config",
-            "--tools",
-            "Read,Glob,Grep,StructuredOutput",
+            "--system-prompt", request["instruction"],
+            "--disable-slash-commands",
+            "--tools", ",".join(request.get("tools", ["Read", "Glob", "Grep", "StructuredOutput"])),
             "--permission-mode",
             "dontAsk",
             "--settings",
@@ -43,7 +44,7 @@ class ClaudeWorker:
         ]
         proc = subprocess.run(
             args,
-            input=json.dumps(request),
+            input=json.dumps({k: v for k, v in request.items() if k not in ("instruction", "tools")}),
             cwd=checkout,
             text=True,
             capture_output=True,

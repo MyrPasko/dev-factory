@@ -1,0 +1,53 @@
+import subprocess
+import tomllib
+from pathlib import Path, PurePosixPath
+
+from .contracts import ROLES, digest
+
+
+class RoleConfigError(ValueError):
+    pass
+
+
+class RoleConfigs:
+    def __init__(self, directory):
+        self.configs = {}
+        self.blobs = {}
+        for path in sorted(Path(directory).glob("*.toml")):
+            config = tomllib.loads(path.read_text())
+            key = (config["scope"], config["role"])
+            if key in self.configs or not isinstance(config["system_prompt"], str) or not config["system_prompt"].strip():
+                raise RoleConfigError(f"invalid or duplicate prompt in {path.name}")
+            tools = config["tools"]
+            if not isinstance(tools, list) or any(not isinstance(t, str) or not t.strip() for t in tools):
+                raise RoleConfigError(f"invalid tools in {path.name}")
+            for paths in config["documents"].values():
+                if not isinstance(paths, list) or any(
+                    not isinstance(p, str) or not p or str(PurePosixPath(p)) != p or
+                    PurePosixPath(p).is_absolute() or ".." in PurePosixPath(p).parts for p in paths
+                ):
+                    raise RoleConfigError(f"invalid document paths in {path.name}")
+            self.configs[key] = config
+        expected = {("repository", role) for role in ROLES} | {
+            ("product", role) for role in ("planner", "plan_evaluator", "reviewer")}
+        if set(self.configs) != expected:
+            raise RoleConfigError("profile requires three product and seven repository roles")
+        self.version = digest([self.configs[k] for k in sorted(self.configs)])
+
+    def context(self, scope, role, sources):
+        config = self.configs[scope, role]
+        context = {}
+        for repo, (git_dir, revision) in sources.items():
+            if repo not in config["documents"]:
+                raise RoleConfigError(f"{scope}/{role} has no document list for {repo}")
+            context[repo] = []
+            for path in config["documents"][repo]:
+                key = (str(git_dir), revision, path)
+                if key not in self.blobs:
+                    result = subprocess.run(["git", "-C", str(git_dir), "cat-file", "blob", f"{revision}:{path}"],
+                                            capture_output=True, timeout=30)
+                    if result.returncode:
+                        raise RoleConfigError(f"missing {repo}@{revision}:{path}")
+                    self.blobs[key] = result.stdout.decode()
+                context[repo].append(dict(source=path, revision=revision, text=self.blobs[key]))
+        return dict(instruction=config["system_prompt"], tools=config["tools"], context=context)

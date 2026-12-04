@@ -14,3 +14,6 @@ dev-factory = "devfactory.cli:main"
 
 [tool.setuptools]
 packages = ["devfactory"]
+
+[tool.setuptools.package-data]
+devfactory = ["role_configs/*.toml"]

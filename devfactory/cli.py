@@ -6,6 +6,7 @@ from .adapters import FixtureJira, LocalPublication
 from .controller import Controller
 from .fixture import ScriptedWorker, make_fixture
 from .store import Store
+from .workers import ClaudeWorker
 
 
 def build(directory, worker=None):
@@ -14,6 +15,8 @@ def build(directory, worker=None):
     store = Store(root / "state")
     jira = FixtureJira(root / "issues.json", store)
     delivery = LocalPublication({k: v["remote"] for k, v in profile["repos"].items()}, store)
+    if worker is None and profile.get("worker", {}).get("kind") == "claude":
+        worker = ClaudeWorker(profile["worker"].get("executable", "claude"))
     return Controller(
         profile,
         store,

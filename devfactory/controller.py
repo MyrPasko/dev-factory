@@ -14,6 +14,7 @@ from pathlib import Path
 from .privacy import disable_exports
 from .store import Store
 from .journal import operation
+from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
 
@@ -62,8 +63,10 @@ class Controller:
         self.profile, self.store = profile, store
         self.jira, self.delivery, self.worker = jira, delivery, worker
         self.context = context or LocalContext(profile.get("context", []))
-        self.version = digest([WORKFLOW, profile, ROLES])
-        self.versions = dict(controller=WORKFLOW, profile=digest(profile), roles=digest(ROLES),
+        self.role_configs = RoleConfigs(profile["role_configs"]) if profile.get("role_configs") else None
+        roles_version = self.role_configs.version if self.role_configs else digest(ROLES)
+        self.version = digest([WORKFLOW, profile, roles_version])
+        self.versions = dict(controller=WORKFLOW, profile=digest(profile), roles=roles_version,
                              verifier=digest([profile.get("integration"), {k: v.get("unit") for k, v in profile["repos"].items()}]))
         self.graphs = {
             kind: self._graph(kind, nodes)
@@ -360,6 +363,8 @@ class Controller:
                 self._integrate(s)
             elif node == "publish":
                 self._publish(s)
+        except RoleConfigError as exc:
+            pause(s, "role_config", node, str(exc))
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError) as exc:
             # Do not leak external response bodies or worker prompts into diagnostics.
             pause(s, "operation_failed", node, type(exc).__name__)
@@ -367,9 +372,19 @@ class Controller:
 
     def _request(self, s, role, schema):
         context = {a["repo"]: self.context.select(role, a["repo"], a) for a in s["assignments"]}
+        configured = dict(instruction=ROLES[role], context=context)
+        if self.role_configs:
+            sources = {}
+            for a in s["assignments"]:
+                name = a["repo"]
+                cfg = self.profile["repos"][name]
+                tree = self._repo(s).path if s["kind"] == "repository" else cfg["source"]
+                sha = s.get("sha") or git(tree, "rev-parse", "refs/heads/" + cfg["base"])
+                sources[name] = (tree, sha)
+            configured = self.role_configs.context(s["kind"], role, sources)
         return dict(
             role=role,
-            instruction=ROLES[role],
+            **configured,
             scope=s["kind"],
             issue=s["issue"],
             assignments=s["assignments"],
@@ -378,7 +393,6 @@ class Controller:
             contract=s.get("contract"),
             feedback=s.get("feedback"),
             repairs=s["repairs"],
-            context=context,
             baseline=s.get("base"),
             prior=s["history"][-8:],
             role_attempt=1 + sum(h["role"] == role for h in s["history"]),

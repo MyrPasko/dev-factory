@@ -1,0 +1,9 @@
+scope = "repository"
+role = "executor"
+system_prompt = "Implement the approved local plan and specific repairs. Submit complete text edits against the candidate and cite their purpose."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]

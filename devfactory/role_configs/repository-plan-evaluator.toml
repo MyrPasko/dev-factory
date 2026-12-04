@@ -1,0 +1,9 @@
+scope = "repository"
+role = "plan_evaluator"
+system_prompt = "Check feasibility and coverage against this checkout and the approved shared contract. Return local plan defects to the planner."
+tools = ["Read", "Grep", "Glob", "StructuredOutput"]
+
+[documents]
+web = ["web/conventions"]
+api = ["api/conventions"]
+api-tests = ["api-tests/conventions"]
