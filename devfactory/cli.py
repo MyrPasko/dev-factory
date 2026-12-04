@@ -129,6 +129,7 @@ def main():
                     "blocked",
                     "prepared_revision",
                     "initial_git",
+                    "manifest",
                     "saved",
                     "checked",
                     "publications",
