@@ -98,15 +98,21 @@ def doctor(root, deployment, issue, output=None, directory=None):
         problems.append({"check": "github_permissions", "status": "deferred_to_capture"})
     controller = SimpleNamespace(profile=profile, store=SimpleNamespace(root=directory / "state"),
                                  _operation=lambda *args: nullcontext({}))
-    state = {"assignments": [{"repo": repo} for repo in profile["repos"]]}
+    state = {"kind": "product", "assignments": [{"repo": repo} for repo in profile["repos"]]}
     start = preflight.check(controller, state)
     joint = preflight.check(controller, state, integration=True)
+    scoped = [p for p in profile.get("preflight", {}).get("probes", []) if p.get("repository_only")]
+    diagnostics = SimpleNamespace(profile={"preflight": {"probes": scoped}}, store=controller.store,
+                                  _operation=controller._operation)
+    assignments = {name: preflight.check(diagnostics, {"kind": "repository", "assignments": [{"repo": name}]})
+                   for name in profile["repos"] if any(not p.get("repos") or name in p["repos"] for p in scoped)}
     ready = not any(p["status"] == "failed" for p in problems) and all(p["passed"] for p in start)
     report = dict(issue=issue, release=deployment["release"], profile=deployment["profile"],
                   prepared_revision=story["revision"], fingerprint=story["fingerprint"],
                   criteria=len(story["criteria"]), decision_links=len(story["decisions"]),
                   questions=len(story["questions"]), delivery=delivery, roles=len(roles.configs),
                   local_refs_checked=checked_refs, diagnostics=problems, start_checks=start, ready_to_start=ready,
+                  assignment_checks=assignments,
                   integration_checks=joint, integration_dependencies_ready=all(p["passed"] for p in joint))
     if output:
         report["diagnostic_file"] = str(output)

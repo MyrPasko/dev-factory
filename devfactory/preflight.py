@@ -144,6 +144,8 @@ def check(controller, state, *, integration=False):
             return None
         observe("docker_engine", engine)
     for spec in cfg.get("probes", []):
+        if spec.get("repository_only") and state.get("kind") == "product":
+            continue
         if spec.get("repos") and not names.intersection(spec["repos"]):
             continue
         if spec.get("integration_only") and not integration:
