@@ -18,7 +18,7 @@ from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .edits import InvalidBatch
-from . import planning, delegation, repository_gate
+from . import planning, delegation, repository_gate, joint
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -931,6 +931,31 @@ class Controller:
                     raise ValueError("stale repository verdict")
                 path = stack.enter_context(repo.checkout(child["sha"]))
                 trees[name], revisions[name] = str(path), git(path, "rev-parse", "HEAD")
+            if s.get("prepared_revision"):
+                children = {child["repo"]: child for child in self._members(s)}
+                for name, member in s["manifest"]["members"].items():
+                    if name in trees:
+                        continue
+                    path = self.store.root / "git" / s["id"] / name
+                    tree = stack.enter_context(GitRepo(path, path).checkout(member["sha"]))
+                    trees[name], revisions[name] = str(tree), git(tree, "rev-parse", "HEAD")
+                if not cfg.get("evidence", {}).get("scenarios"):
+                    pause(s, "integration_evidence", "integrate", "Configure named integration scenarios.")
+                    return
+                check = joint.run(self, s, trees, revisions, children, cfg)
+                if any(git(path, "status", "--porcelain", "--untracked-files=no") or
+                       git(path, "rev-parse", "HEAD") != revisions[name] for name, path in trees.items()):
+                    check.update(passed=False, failure={"kind":"evidence", "diagnostic":"Verifier modified an input tree."})
+                s["checked"] = check
+                s.setdefault("joint_history", []).append(check)
+                self.store.event(s, "integration", "passed" if check["passed"] else "failed", "check/integration")
+                if check["passed"]:
+                    move(s, "publish")
+                elif check["failure"]["kind"] == "repository":
+                    self._repair_child(s, children[check["failure"]["repo"]], check["failure"])
+                else:
+                    pause(s, "integration_" + check["failure"]["kind"], "integrate", check["failure"])
+                return
             env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees))
             with self._operation(s, "command", "integration", "joint gate", sha=revisions) as call:
                 code = self._command(cfg["argv"], trees[cfg["cwd"]], env)
@@ -948,6 +973,12 @@ class Controller:
                 move(s, "publish")
             else:
                 pause(s, "integration_failed", "integrate", s["checked"])
+
+    def _repair_child(self, state, child, feedback):
+        child.update(status="running", next="executor", reason=None, detail=None, checked={},
+                     gate_repair=True, feedback=feedback)
+        self.store.save(child)
+        move(state, "delegate")
 
     def _publish(self, s):
         if not self._fresh(s):

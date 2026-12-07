@@ -1,0 +1,117 @@
+"""Bind integration receipts to pinned trees, built artifacts and measured consumer inputs."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from .adapters import git
+from .contracts import digest
+from .measure import measure
+
+
+def file_digest(directory, name):
+    path = (directory / name).resolve()
+    if not path.is_relative_to(directory.resolve()) or not path.is_file():
+        raise ValueError(f"missing joint artifact {name}")
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def accept_report(report, expected, spec, directory):
+    if report["revisions"] != expected["revisions"] or report["contract"] != expected["contract"]:
+        raise ValueError("reported revisions or contract differ from gate inputs")
+    if not report["environment"] or (spec.get("environment") and report["environment"] != spec["environment"]):
+        raise ValueError("integration environment mismatch")
+    rows = report["scenarios"]
+    observed = {r["name"]: r for r in rows}
+    if (len(observed) != len(rows) or set(observed) != set(expected["scenarios"])
+            or any(r["passed"] is not True or not r.get("facts") for r in rows)):
+        raise ValueError("missing, duplicated or unsuccessful named scenario")
+    packages = report.get("packages", {})
+    if set(packages) != set(spec.get("packages", {})):
+        raise ValueError("package inventory mismatch")
+    for name, cfg in spec.get("packages", {}).items():
+        item = packages[name]
+        if (item.get("producer_sha") != expected["revisions"][cfg["producer"]] or not item.get("version")
+                or item["digest"] != file_digest(directory, cfg["built"])):
+            raise ValueError(f"incorrect build identity for {name}")
+        if set(item["consumers"]) != set(cfg["consumers"]):
+            raise ValueError(f"incomplete consumer bindings for {name}")
+        for repo, path in cfg["consumers"].items():
+            binding = item["consumers"][repo]
+            if (binding["sha"] != expected["revisions"][repo] or binding["version"] != item["version"]
+                    or binding["digest"] != item["digest"] or file_digest(directory, path) != item["digest"]):
+                raise ValueError(f"incorrect installed package for {repo}/{name}")
+    images = report.get("images", {})
+    if set(images) != set(spec.get("images", {})):
+        raise ValueError("image inventory mismatch")
+    for repo, identity_file in spec.get("images", {}).items():
+        item = images[repo]
+        path = (directory / identity_file).resolve()
+        if not path.is_relative_to(directory.resolve()):
+            raise ValueError("invalid runtime identity path")
+        running = path.read_text().strip()
+        if (item["sha"] != expected["revisions"][repo] or not running or item["built"] != running
+                or item["running"] != running):
+            raise ValueError(f"running image identity mismatch for {repo}")
+    return {"environment": report["environment"], "scenarios": observed, "packages": packages, "images": images}
+
+
+def collision(controller, state, children, rules):
+    for rule in rules:
+        name, path = rule["repo"], rule["path"]
+        child = children[name]
+        bare = controller._repo(child).path
+        def keys(rev):
+            if not git(bare, "--literal-pathspecs", "ls-tree", rev, "--", path):
+                return set()
+            return set(re.findall(rule["pattern"], git(bare, "show", rev + ":" + path)))
+        added = keys(child["sha"]) - keys(child["base"])
+        captured = state.get("release_refs", {}).get(name, state["manifest"]["members"][name]["refs"])
+        for ref_name, sha in captured.items():
+            if ref_name == "refs/heads/" + child["branch"] or not added:
+                continue
+            overlap = added & keys(sha)
+            if overlap:
+                return {"kind": "repository", "repo": name, "diagnostic":
+                        f"Conflicting keys {sorted(overlap)} at {ref_name}@{sha}"}
+    return None
+
+
+def run(controller, state, trees, revisions, children, cfg):
+    spec = cfg["evidence"]
+    scenarios = list(dict.fromkeys([*spec["scenarios"], *state.get("requested_scenarios", [])]))
+    expected = {"revisions": revisions, "contract": state["contract"]["revision"], "scenarios": scenarios}
+    failure = collision(controller, state, children, spec.get("unique_keys", []))
+    result = {"name": "integration", "revisions": {n: revisions[n] for n in children},
+              "inputs": expected, "passed": False}
+    if failure:
+        return {**result, "failure": failure}
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        manifest = directory / "manifest.json"
+        report = directory / "report.json"
+        manifest.write_text(json.dumps({**expected, "snapshot": state["manifest"]}))
+        env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees), DEV_FACTORY_INPUT=str(manifest),
+                   DEV_FACTORY_REPORT=str(report), DEV_FACTORY_ARTIFACTS=tmp)
+        with controller._operation(state, "command", "integration", "joint gate", sha=revisions) as call:
+            measured = measure(cfg["argv"], trees[cfg["cwd"]], env, cfg.get("timeout", 300))
+            result["command"] = measured
+            call.update(exit=measured["exit"], peak_rss_bytes=measured["peak_rss_bytes"])
+            try:
+                if measured["exit"]:
+                    failure = json.loads(report.read_text()).get("failure", {}) if report.is_file() else {}
+                    if failure.get("kind") not in ("repository", "environment") or (
+                            failure.get("kind") == "repository" and failure.get("repo") not in children):
+                        failure = {"kind": "unknown"}
+                    result["failure"] = {**failure, "diagnostic": failure.get("diagnostic") or measured["diagnostic"]}
+                else:
+                    facts = accept_report(json.loads(report.read_text()), expected, spec, directory)
+                    result.update(evidence=facts, binding=digest([expected, facts]), passed=True)
+            except (OSError, KeyError, TypeError, ValueError) as exc:
+                result["failure"] = {"kind": "evidence", "diagnostic": str(exc)}
+            call["outcome"] = "passed" if result["passed"] else result["failure"]["kind"]
+    return result

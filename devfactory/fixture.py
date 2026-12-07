@@ -95,6 +95,12 @@ trees = {k: Path(v) for k, v in json.loads(os.environ["DEV_FACTORY_TREES"]).item
 response = runpy.run_path(str(trees["api"] / "service.py"))["response"]
 render = runpy.run_path(str(trees["web"] / "view.py"))["render"]
 assert render(response()) == ["one"]
+if "DEV_FACTORY_INPUT" in os.environ:
+    expected = json.loads(Path(os.environ["DEV_FACTORY_INPUT"]).read_text())
+    receipt = {"environment": "synthetic-python", "revisions": expected["revisions"],
+               "contract": expected["contract"], "scenarios": [
+                   {"name": "display-items", "passed": True, "facts": {"AC1-outcome": render(response())}}]}
+    Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps(receipt))
 """,
     ),
 }
@@ -108,7 +114,8 @@ def make_fixture(directory):
     profile = {
         "repos": {},
         "context": [],
-        "integration": {"cwd": "api-tests", "argv": [sys.executable, "-B", "suite.py"]},
+        "integration": {"cwd": "api-tests", "argv": [sys.executable, "-B", "suite.py"],
+                        "evidence": {"environment": "synthetic-python", "scenarios": ["display-items"]}},
     }
     role_dir = root / "roles"
     shutil.copytree(Path(__file__).with_name("role_configs"), role_dir)
