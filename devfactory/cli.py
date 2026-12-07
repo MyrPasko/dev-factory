@@ -5,6 +5,7 @@ import uuid
 from pydantic import TypeAdapter
 from .contracts import Identifier
 from .prepared import authorized_assignments
+from .preflight import install
 from .monitor import drive_owned, monitor, spawn
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from .workers import ClaudeWorker
 def build(directory, worker=None):
     root = Path(directory)
     profile = json.loads((root / "profile.json").read_text())
+    if profile.get("role_configs"):
+        profile["role_configs"] = str((root / profile["role_configs"]).resolve())
     store = Store(root / "state")
     jira = FixtureJira(root / "issues.json", store)
     delivery = LocalPublication({k: v["remote"] for k, v in profile["repos"].items()}, store)
@@ -37,6 +40,8 @@ def main():
     parser.add_argument("directory", type=Path, help="local fixture directory")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("init", help="create a disposable product and synthetic records")
+    installer = sub.add_parser("install-profile")
+    installer.add_argument("source", type=Path)
     start = sub.add_parser("start")
     start.add_argument("issue")
     scope = start.add_mutually_exclusive_group(required=True)
@@ -62,6 +67,9 @@ def main():
     journal.add_argument("run")
     journal.add_argument("--after", type=int, default=0)
     args = parser.parse_args()
+    if args.action == "install-profile":
+        install(args.source, args.directory)
+        return 0
     if args.action == "init":
         make_fixture(args.directory)
         return

@@ -15,6 +15,7 @@ from .privacy import disable_exports
 from .store import Store
 from .journal import operation
 from .snapshot import manifest
+from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .roles import RoleConfigs, RoleConfigError
 
@@ -37,8 +38,8 @@ from .contracts import (
     digest,
 )
 
-REPO_NODES = [*ROLES, "apply", "unit", "publish"]
-PRODUCT_NODES = ["planner", "plan_evaluator", "delegate", "integrate", "publish"]
+REPO_NODES = ["preflight", *ROLES, "apply", "unit", "publish"]
+PRODUCT_NODES = ["preflight", "planner", "plan_evaluator", "delegate", "integrate", "publish"]
 MUTATORS = {"executor", "test_writer", "polisher"}
 WORKFLOW = digest({p.name: p.read_text() for p in sorted(Path(__file__).parent.glob("*.py"))})
 
@@ -69,7 +70,7 @@ class Controller:
         roles_version = self.role_configs.version if self.role_configs else digest(ROLES)
         self.version = digest([WORKFLOW, profile, roles_version])
         self.versions = dict(controller=WORKFLOW, profile=digest(profile), roles=roles_version,
-                             verifier=digest([profile.get("integration"), {k: v.get("unit") for k, v in profile["repos"].items()}]))
+                             verifier=digest([profile.get("preflight", {}).get("assets"), profile.get("integration"), {k: v.get("unit") for k, v in profile["repos"].items()}]))
         self.graphs = {
             kind: self._graph(kind, nodes)
             for kind, nodes in (("repository", REPO_NODES), ("product", PRODUCT_NODES))
@@ -195,6 +196,10 @@ class Controller:
     def _drive(self, s):
         if self.version != s["version"]:
             raise ValueError("workflow or profile changed since checkpoint")
+        if s["status"] == "running" and not s.get("environment_ready"):
+            if s["next"] != "preflight":
+                s["after_preflight"] = s["next"]
+            move(s, "preflight")
         self.store.save(s)
         with self._operation(s, "controller", "drive", s["next"]) as call, tracing_context(enabled=False):
             call["unobserved"] = ["interactive_session", "nested_agents", "worker_tools"]
@@ -384,7 +389,16 @@ class Controller:
             pause(s, "step_budget", node)
             return
         try:
-            if node in ROLES:
+            if node == "preflight":
+                results = check_environment(self, s)
+                failures = [r for r in results if not r["passed"]]
+                s["preflight"] = results
+                if failures:
+                    pause(s, "preflight_failed", node, failures)
+                else:
+                    s["environment_ready"] = True
+                    move(s, s.pop("after_preflight", "planner"))
+            elif node in ROLES:
                 self._role(s, node)
             elif node == "apply":
                 self._apply(s)
@@ -740,6 +754,10 @@ class Controller:
 
     def _integrate(self, s):
         if not self._fresh(s):
+            return
+        failures = [r for r in check_environment(self, s, integration=True) if not r["passed"]]
+        if failures:
+            pause(s, "integration_environment", "integrate", failures)
             return
         cfg = self.profile["integration"]
         with ExitStack() as stack:
