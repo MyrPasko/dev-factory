@@ -52,13 +52,65 @@ before retrying them.
 The requirements owner edits requirements and acceptance criteria. Agents record
 clarification requests and supporting evidence within the authorized issue scope.
 Minor questions may allow work to continue with a stated assumption. A material
-contradiction pauses the issue's repository work until the requirements evidence
-is consistent.
+contradiction pauses repository work when the current prepared revision leaves
+it unresolved.
 
 Planned workflow delivery produces a pushed task branch and an open, non-draft PR
 for each changed repository. Its default handoff leaves the PRs for human review.
 QA transitions, PR follow-up and merging require their own task authorization.
 Changes to Dev Factory itself follow [the contributor procedure](../CONTRIBUTING.md).
+
+## Purifier handoff
+
+Purifier reads the Jira description and acceptance criteria alongside the linked
+Figma design and attachments identified as requirements evidence.
+An in-scope behavior shown only in one of those visual sources is a requirement.
+Purifier records it in the prepared revision with a reference to the exact
+Figma node or attachment and the observable behavior it establishes. If a
+visual source leaves an interaction or business rule ambiguous, Purifier asks
+for clarification.
+
+Before handing off a story as ready for development, Purifier compares the
+sources and records any material discrepancy with both references, its impact
+and a specific question. Resolve material discrepancies before implementation
+begins. A Developer compromise already adopted for the discrepancy counts as
+its resolution, including while PO confirmation is pending.
+
+For each prepared revision, Purifier publishes a human-readable Jira comment and
+attaches a YAML file to the same Jira story. Both outputs describe the same
+revision. The YAML is the structured handoff for development agents. It records
+the story key, the prepared revision and the full set of Purifier findings,
+decisions and open questions.
+
+Each finding identifies the affected requirement or acceptance criterion,
+the problem and the source evidence. Each resolved finding links to its adopted
+decision and describes how to address the problem. Record every accepted decision,
+including each Developer compromise, with its scope and source.
+Distinguish a working Developer compromise with PO confirmation pending from an
+open question that still needs a decision.
+
+DevFactory intake uses the YAML to prepare the versioned story input for its
+workers, preserving links between findings, decisions and their sources. A
+Developer compromise explicitly recorded in that input takes precedence over
+contradictory story text, designs, screenshots and other evidence on the point it
+resolves until a new prepared revision records a superseding PO decision.
+
+## Product Planner evidence
+
+The Product Planner reads the Purifier YAML, opens linked Figma nodes for
+design context and screenshots, and inspects story screenshots as images.
+DevFactory gives both planning roles access to the evidence for the same
+prepared revision. The product contract ties each affected behavior and its
+expected outcome to the criterion, finding, decision or visual source that
+supports it. These references also let the Product Plan Evaluator verify the
+plan independently.
+
+If either planning role discovers a new material discrepancy or cannot read a
+required source, DevFactory blocks delegation and returns a specific question
+or access issue to the operator and Purifier. The operator can supply the next
+prepared revision for the same attempt, keeping its pinned Git baselines.
+The [implementation plan](product-planning-evidence-implementation.md)
+defines the delivery steps and acceptance checks.
 
 ## Data and diagnostics
 
