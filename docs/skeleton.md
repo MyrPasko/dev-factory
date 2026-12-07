@@ -18,7 +18,7 @@ The CLI returns 0 for a completed run and 2 for a pause. After an external depen
 
 | Component | Implementation and evidence |
 | --- | --- |
-| Controller | [Repository and product graphs](../devfactory/controller.py). Product planning and independent evaluation establish a shared contract. Authorized assignments run sequentially. Integration joins their exact candidate revisions. |
+| Controller | [Repository and product graphs](../devfactory/controller.py). Product planning and independent evaluation establish a shared contract. Prepared assignments run concurrently as their artifact prerequisites become ready. Each repository has its own checkpoint and SQLite connection. Recovery reconciles assignment identities and preserves approvals whose inputs still match. Integration joins their exact candidate revisions. |
 | Role instructions | [Schemas and instructions](../devfactory/contracts.py). Each worker receives an assignment, issue evidence, applicable local rules with source revisions, role schema and candidate context. Invalid responses have a three-attempt limit. Repository executors, code reviewers and test writers resume per-attempt conversations in stable, isolated checkouts until their gate passes. Requirements evaluations reuse a conversation for report corrections and specific gaps. Product planning has a checkpointed budget of two calls that time out at 900 seconds each. |
 | Repair policy | Blocking finding IDs retain reproductions, plan revisions and repair SHAs. Two completed unsuccessful repairs trigger a revised plan and independent approval. Another reproduction after revised implementation pauses the run. Test or polish edits invalidate candidate evidence. |
 | Input and publication | [Fixture ports and isolated Git operations](../devfactory/adapters.py). The fixture distinguishes active PM answers from superseded comments. Open non-draft PR receipts use simulated URLs. The source checkouts stay clean. |
@@ -70,3 +70,5 @@ Preparation fetches upstream branches and tags atomically into a private bare re
 ## Product planning
 
 Prepared product stories use structured clauses for each criterion, observable outcomes, the producer, intermediaries, consumers, their dispositions and authorized assignments. Both planning roles receive their own detached views of the same pinned code and tests. The evaluator supplies independent source quotations, consumer consequences and corrections. Missing decisions, unauthorized edits and unsupported citations send the plan back before delegation.
+
+On a new attempt, `start --reuse-from RUN` offers an earlier candidate to the repository code reviewer. Adoption requires compatible base, local assignment and contract inputs. An independent repository run can still pause for an operator scope decision.

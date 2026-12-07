@@ -17,7 +17,7 @@ from .journal import operation
 from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
-from . import planning
+from . import planning, delegation
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -30,6 +30,7 @@ from .adapters import Delivery, GitRepo, Jira, git, ref
 from .contracts import (
     PRODUCT_PLAN,
     RESPONSES,
+    ReuseDecision,
     ROLES,
     Assignment,
     ContextSource,
@@ -109,7 +110,7 @@ class Controller:
     def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None):
         if self.store.load(run):
             raise ValueError("run already exists")
-        assignments = [Assignment.model_validate(a).model_dump() for a in assignments]
+        assignments = [Assignment.model_validate(a).model_dump(exclude_defaults=True) for a in assignments]
         names = [a["repo"] for a in assignments]
         if (
             not names
@@ -174,20 +175,45 @@ class Controller:
         self.store.save(s)
         return s
 
-    def start(self, key, assignments, *, product=False, run=None, prepared=None):
+    def start(self, key, assignments, *, product=False, run=None, prepared=None, reuse_from=None):
         run = run or uuid.uuid4().hex
         TypeAdapter(Identifier).validate_python(run)
         with self.store.exclusive(run):
-            s = self.prepare(run, key, assignments, product=product, prepared=prepared)
+            s = self.prepare(run, key, assignments, product=product, prepared=prepared, reuse_from=reuse_from)
             return self._drive(s)
 
-    def prepare(self, run, key, assignments, *, product, prepared=None):
+    def prepare(self, run, key, assignments, *, product, prepared=None, reuse_from=None):
         TypeAdapter(Identifier).validate_python(run)
         issue = PreparedStory.model_validate(prepared).snapshot(key) if prepared is not None else self.jira.read(key)
         s = self._new(run, "product" if product else "repository", issue, assignments)
+        if reuse_from:
+            if reuse_from == run:
+                raise ValueError("reuse requires a previous attempt")
+            if product:
+                s["reuse_from"] = reuse_from
+            else:
+                self.offer_reuse(s, reuse_from)
         self._intake(s, issue)
         self.store.save(s)
         return s
+
+    def offer_reuse(self, state, previous_run):
+        previous = self.status(previous_run)
+        if previous["key"] != state["key"] or previous["status"] not in ("done", "ready", "frozen"):
+            raise ValueError("reuse requires a completed candidate for the same issue")
+        if previous["kind"] == "product":
+            child_id = previous["children"].get(state["repo"])
+            if not child_id:
+                return
+            previous = self.status(child_id)
+        if previous["repo"] != state["repo"]:
+            return
+        git(self._repo(state).path, "fetch", "--quiet", "--no-tags", self._repo(previous).path, previous["sha"])
+        state["reuse_offer"] = {key: previous.get(key) for key in
+                               ("id", "sha", "base", "assignments", "contract", "checked")}
+        state["reuse_offer"]["inputs"] = delegation.inputs(
+            previous.get("contract"), previous["assignments"][0], previous["issue"]
+        )
 
     def status(self, run):
         s = self.store.load(run)
@@ -213,6 +239,8 @@ class Controller:
             if question["impact"] == "material":
                 s["blocked"] = dict(id=identity, revision=s["prepared_revision"], question=question,
                                     source=question["evidence"], scope=s.get("repo") or "product")
+                if s["parent"]:
+                    self.store.effect("blocked_product", s["parent"] + "/" + s["issue"]["fingerprint"], s["blocked"])
         else:
             self.jira.clarify(s["key"], identity, question)
         if question not in s["questions"]:
@@ -234,6 +262,12 @@ class Controller:
 
     def _fresh(self, s):
         if s.get("prepared_revision"):
+            if s["parent"]:
+                blocked = self.store.get_effect("blocked_product", s["parent"] + "/" + s["issue"]["fingerprint"])
+                if blocked:
+                    s["blocked"] = blocked
+                    pause(s, "worker_clarification", s["next"], blocked)
+                    return False
             return True
         issue = self.jira.read(s["key"])
         if not self._intake(s, issue):
@@ -438,7 +472,7 @@ class Controller:
             names = list(s["manifest"]["members"]) if s["kind"] == "product" and s.get("prepared_revision") else [a["repo"] for a in s["assignments"]]
             for name in names:
                 tree = self.store.root / "git" / (s["parent"] or s["id"]) / name
-                sha = s.get("sha") or s["initial_git"][name]
+                sha = s["initial_git"][name]
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
         return dict(
@@ -480,7 +514,16 @@ class Controller:
         shared = s["kind"] == "product" and s.get("prepared_revision")
         if shared and role in ("planner", "plan_evaluator"):
             schema = planning.PROPOSAL if role == "planner" else planning.EVALUATION
+        choosing = role == "reviewer" and s.get("choose_reuse")
+        if choosing:
+            schema = TypeAdapter(ReuseDecision)
         request = self._request(s, role, schema)
+        if choosing:
+            offered = s["reuse_offer"]
+            request["reuse_offer"] = offered
+            binding = delegation.inputs(s.get("contract"), s["assignments"][0], s["issue"])
+            request["compatible"] = offered["base"] == s["base"] and offered.get("inputs") == binding
+            request["candidate"] = offered["sha"]
         session = self._session(s, role)
         product_planner = s["kind"] == "product" and role == "planner"
         if product_planner:
@@ -489,12 +532,12 @@ class Controller:
             if s["kind"] == "repository":
                 repo = self._repo(s)
                 if session:
-                    cwd = repo.session_checkout(self.store.root / "sessions" / session["id"], s["sha"])
-                    request["diff"] = git(cwd, "diff", session["sha"], s["sha"])
+                    cwd = repo.session_checkout(self.store.root / "sessions" / session["id"], request["candidate"])
+                    request["diff"] = git(cwd, "diff", session["sha"], request["candidate"])
                 else:
                     cwd = stack.enter_context(repo.checkout(s["sha"]))
                 request["changed_paths"] = git(
-                    cwd, "diff", "--name-only", s["base"], s["sha"]
+                    cwd, "diff", "--name-only", s["base"], request["candidate"]
                 ).splitlines()
             else:
                 import tempfile
@@ -524,7 +567,7 @@ class Controller:
                         if errors:
                             out.update(verdict="revise", reason=" ".join(errors), corrections=errors)
                     if session:
-                        session.update(sha=s["sha"], verdict=out["verdict"])
+                        session.update(sha=request["candidate"], verdict=out["verdict"])
                     break
                 except subprocess.TimeoutExpired:
                     if not product_planner:
@@ -545,7 +588,21 @@ class Controller:
                 pause(s, "invalid_result", role)
                 return
         verdict = out["verdict"]
-        if verdict == "needs_human":
+        if choosing:
+            if verdict == "adopt" and request["compatible"]:
+                offered = s["reuse_offer"]["sha"]
+                repository = self._repo(s).path
+                if ref(repository, s["branch"]) != offered:
+                    git(repository, "update-ref", "refs/heads/" + s["branch"], offered, s["sha"])
+                s.update(sha=offered, executed_at=offered)
+                move(s, "reviewer")
+            else:
+                move(s, "executor")
+            s.pop("choose_reuse")
+        elif verdict == "contract_gap":
+            pause(s, "contract_revision" if s["parent"] else "scope_decision", role,
+                  {**out, "repository": s["repo"]})
+        elif verdict == "needs_human":
             pause(s, "developer_decision", role, out["reason"])
         elif verdict == "clarify":
             q = out["question"]
@@ -596,6 +653,9 @@ class Controller:
                     and saved.get("assignment") == s["assignments"][0]
                     and not s.get("adopted")
                 )
+                if s.get("reuse_offer") and not s.get("adopted"):
+                    s["choose_reuse"] = True
+                    reusable = True
                 s["adopted"] = True
                 move(s, "reviewer" if reusable else "executor")
         elif role in MUTATORS:
@@ -677,6 +737,19 @@ class Controller:
 
     def _delegate(self, s):
         if not self._fresh(s):
+            return
+        if s.get("prepared_revision"):
+            route, detail = delegation.wave(self, s)
+            if route == "contract_revision":
+                if s.get("failed_contract") == s["contract"]["revision"]:
+                    pause(s, "unchanged_contract", "planner", detail)
+                else:
+                    s.update(feedback=detail, failed_contract=s["contract"]["revision"])
+                    move(s, "planner")
+            elif route in ("delegate", "integrate"):
+                move(s, route)
+            else:
+                pause(s, route, "delegate", detail)
             return
         idx = s["assignment_index"]
         if idx == len(s["assignments"]):

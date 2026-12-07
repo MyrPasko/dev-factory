@@ -58,6 +58,8 @@ class ScriptedWorker:
             }
         if role == "plan_evaluator":
             return {"verdict": "accept", "reason": "The steps cover AC1 and the shared contract."}
+        if role == "reviewer" and request.get("reuse_offer"):
+            return {"verdict":"adopt" if request["compatible"] else "implement", "reason":"Compared base, assignment and contract."}
         if role == "reviewer":
             return {"verdict": "pass", "findings": []}
         if role == "requirements":
