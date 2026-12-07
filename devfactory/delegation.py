@@ -22,7 +22,10 @@ def synchronize(controller, state):
         child = controller.store.load(identity)
         binding = inputs(state["contract"], assignment, state["issue"])
         if child is None:
-            child = controller._new(identity, "repository", state["issue"], [assignment], parent=state["id"])
+            saved = state.get("handoff") or {}
+            handoff = saved if saved.get("source_run") and saved["repo"] == name else None
+            child = controller._new(identity, "repository", state["issue"], [assignment],
+                                    parent=state["id"], handoff=handoff)
         if state.get("reuse_from") and "work_inputs" not in child:
             controller.offer_reuse(child, state["reuse_from"])
         previous = child.get("work_inputs")

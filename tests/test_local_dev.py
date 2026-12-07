@@ -1,0 +1,116 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from devfactory import operator, preflight
+from devfactory.adapters import ref
+from devfactory.cli import build
+from devfactory.fixture import make_fixture
+from devfactory.prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments
+
+
+class LocalDevTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.fixture = make_fixture(self.root / "fixture")
+        self.issue = "DEMO-1"
+        self.story = json.loads((self.fixture / "prepared" / "DEMO-1.json").read_bytes())
+        self.profile_file = self.fixture / "profile.json"
+        self.cfg = json.loads(self.profile_file.read_bytes())
+        self.cfg["delivery"] = {"kind": "review"}
+        self.cfg["integration"]["evidence"]["instructions"] = "Exercise the named display-items case."
+        self.cfg["integration"]["evidence"]["observation_marker_prefix"] = "TestFact"
+        self.profile_file.write_text(json.dumps(self.cfg))
+
+    def test_local_review_preserves_verified_commits_and_never_publishes(self):
+        core = build(self.fixture)
+        self.addCleanup(core.store.close_thread)
+        observed = []
+        original = core.worker.run
+
+        def capture(role, request, cwd):
+            observed.append(request)
+            return original(role, request, cwd)
+
+        with patch.object(core.worker, "run", capture):
+            state = core.start(self.issue, json.loads((self.fixture / "assignments.json").read_bytes()),
+                               product=True, prepared=self.story, run="two")
+        self.assertEqual((state["status"], state["release_status"]), ("done", "local_review"))
+        self.assertTrue(state["story_review"]["accepted"])
+        self.assertEqual(state["publications"], {})
+        self.assertEqual(state["local_delivery"]["revisions"], state["checked"]["revisions"])
+        for repo, candidate in state["local_delivery"]["candidates"].items():
+            self.assertEqual(ref(candidate["git_dir"], candidate["branch"]), candidate["sha"])
+            self.assertIsNone(ref(self.fixture / (repo + ".git"), candidate["branch"]))
+        self.assertTrue(all(ROLE_INSTRUCTION in r["instruction"] and
+                            r["verification"]["scenarios"] == ["display-items"] for r in observed))
+        executor = next(r for r in observed if r["role"] == "executor")
+        self.assertRegex(executor["verification"]["observation_markers"]["AC1"]["AC1-outcome"],
+                         r"^TestFact[0-9a-f]{12}$")
+
+    def test_prepared_freeze_and_product_continuation_reuse_private_candidate(self):
+        core = build(self.fixture)
+        self.addCleanup(core.store.close_thread)
+        authorized = authorized_assignments(self.story, ["web", "api", "api-tests"])
+        external = {"verdict": "external", "repository": "api", "remaining": "Serve the items.",
+                    "evidence": "A compatible API is needed."}
+        core.worker.scripts["web"]["reviewer"] = [external]
+        state = core.start(self.issue, authorized[:1], run="one", prepared=self.story)
+        self.assertEqual(state["reason"], "scope_decision")
+        frozen = core.freeze("one")
+        self.assertEqual(frozen["saved"]["source_run"], "one")
+        self.assertIsNone(ref(self.fixture / "web.git", frozen["branch"]))
+        core.worker.scripts["web"]["reviewer"] = [{"verdict": "pass", "findings": []}]
+        product = core.continue_product("one", authorized)
+        self.assertEqual(product.get("release_status"), "local_review", (product.get("reason"), product.get("detail")))
+        child = core.status(product["children"]["web"])
+        git_dir = product["local_delivery"]["candidates"]["web"]["git_dir"]
+        subprocess.run(["git", "-C", git_dir, "merge-base", "--is-ancestor", frozen["sha"], child["sha"]], check=True)
+        self.assertIsNone(ref(self.fixture / "web.git", frozen["branch"]))
+
+    def test_private_feed_failure_retries_gate_on_the_same_commit(self):
+        marker = self.root / "feed-restored"
+        script = "import sys;from pathlib import Path; print('NU1301');sys.exit(not Path(sys.argv[1]).exists())"
+        self.cfg["repos"]["web"]["unit"] = [sys.executable, "-c", script, str(marker)]
+        self.profile_file.write_text(json.dumps(self.cfg))
+        core = build(self.fixture)
+        self.addCleanup(core.store.close_thread)
+        job = core.start(self.issue, authorized_assignments(self.story, ["web"]), prepared=self.story, run="feed")
+        self.assertEqual((job["reason"], job["retry"]), ("gate_environment", "unit"))
+        marker.touch()
+        done = core.resume("feed")
+        self.assertEqual((done["status"], done["sha"]), ("done", job["sha"]))
+        self.assertEqual(len(done["gate_history"]), 2)
+
+    def test_attempt_provenance_is_immutable_and_doctor_distinguishes_joint_dependency(self):
+        self.cfg["preflight"] = {"probes": [{"id": "joint_engine", "argv": ["false"], "integration_only": True}]}
+        self.profile_file.write_text(json.dumps(self.cfg))
+        names = ["profile.json", "scripts.json", "prepared/DEMO-1.json",
+                 *[str(f.relative_to(self.fixture)) for f in (self.fixture / "roles").glob("*.toml")]]
+        manifest = self.fixture / "profile-manifest.json"
+        manifest.write_text(json.dumps({"files": {name: preflight.checksum(self.fixture / name) for name in names}}))
+        sha = preflight.checksum(manifest)
+        story = PreparedStory.model_validate(self.story).snapshot(self.issue)
+        deployment = dict(issue=self.issue, release="a" * 40, profile=sha, fingerprint=story["fingerprint"])
+        preflight.install(self.fixture, self.root / "profiles" / sha)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(operator.doctor(self.root, deployment, self.issue), 0)
+        report = json.loads(output.getvalue())
+        self.assertTrue(report["ready_to_start"])
+        self.assertFalse(report["integration_dependencies_ready"])
+        target, initial = operator.provision_attempt(self.root, deployment, self.issue, "pilot-02")
+        later = {**deployment, "release": "b" * 40}
+        _, bound = operator.provision_attempt(self.root, later, self.issue, "pilot-02")
+        self.assertEqual(bound, initial)
+        self.assertEqual(len(json.loads((target / "launch.json").read_bytes())["profile"]), 64)
+        (self.root / "profiles" / sha / "profile.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "asset changed"):
+            operator.bound_profile(self.root, deployment, self.issue)

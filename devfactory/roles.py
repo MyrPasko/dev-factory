@@ -1,9 +1,9 @@
-import subprocess
 import tomllib
 from functools import cache
 from pathlib import Path, PurePosixPath
 
 from .contracts import ROLES, digest
+from .journal import run_process
 
 
 class RoleConfigError(ValueError):
@@ -63,8 +63,8 @@ class RoleConfigs:
             for path in config["documents"][repo]:
                 key = (str(git_dir), revision, path)
                 if key not in self.blobs:
-                    result = subprocess.run(["git", "-C", str(git_dir), "cat-file", "blob", f"{revision}:{path}"],
-                                            capture_output=True, timeout=30)
+                    result = run_process("git", "role_document", ["git", "-C", str(git_dir), "cat-file", "blob",
+                                                                  f"{revision}:{path}"], capture_output=True, timeout=30)
                     if result.returncode:
                         raise RoleConfigError(f"missing {repo}@{revision}:{path}")
                     self.blobs[key] = result.stdout.decode()

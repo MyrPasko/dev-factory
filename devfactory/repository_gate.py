@@ -48,7 +48,7 @@ def completed_cases(report, root):
 def classification(name, result, config):
     if result["exit"] == 0:
         return "passed"
-    if result.get("unavailable") or re.search(r"heap out of memory|ENOMEM|NU1301", result["diagnostic"], re.I):
+    if result.get("unavailable") or result.get("timed_out") or re.search(r"heap out of memory|ENOMEM|NU1301", result["diagnostic"], re.I):
         return "environment"
     for rule in config.get("failures", []):
         if (rule["command"] == name and rule["kind"] in ("environment", "code", "unrelated_flaky")

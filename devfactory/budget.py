@@ -41,18 +41,24 @@ class Ledger:
                     ledger.calls += 1
                     identity = ledger.calls
                     ledger.event({"event": "begin", "call": identity, "time": time.time(), "role": role})
-                usage = {}
-                token = usage_listener.set(usage.update)
+                observations = []
+                token = usage_listener.set(observations.append)
                 try:
                     return worker.run(role, request, cwd)
                 finally:
                     usage_listener.reset(token)
                     with ledger.lock:
                         if ledger.mode == "synthetic":
-                            usage = dict.fromkeys(COUNTERS, 0)
-                        for key, count in usage.items():
-                            ledger.tokens[key] += count
-                        ledger.event({"event": "end", "call": identity, "time": time.time(), "usage": usage})
+                            observations = [dict.fromkeys(COUNTERS, 0)]
+                        subtotals = {}
+                        for observation in observations:
+                            for key, count in observation.items():
+                                subtotals[key] = subtotals.get(key, 0) + count
+                                ledger.tokens[key] += count
+                        usage = {key: count for key, count in subtotals.items()
+                                 if all(key in item for item in observations)}
+                        ledger.event({"event": "end", "call": identity, "time": time.time(),
+                                      "usage": usage, "reported_subtotals": subtotals})
                         if set(usage) != set(COUNTERS):
                             ledger.stopped = "missing model usage"
                         else:

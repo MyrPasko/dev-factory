@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import tempfile
 from pathlib import Path
 from urllib import request
@@ -12,6 +11,7 @@ from urllib.parse import quote, urlsplit
 
 from .adapters import git
 from .contracts import Identifier, Model, Question, Text, digest
+from .journal import run_process
 
 
 class Answer(Model):
@@ -214,8 +214,8 @@ class GitHubDelivery:
 
     def _gh(self, slug, args):
         target = next(t for t in self.targets.values() if t["repository"] == slug)
-        proc = subprocess.run([target.get("gh", "gh"), "pr", *args, "--repo", slug],
-                              capture_output=True, text=True, timeout=90, check=False)
+        proc = run_process("gh", "pr_" + args[0], [target.get("gh", "gh"), "pr", *args, "--repo", slug],
+                           capture_output=True, text=True, timeout=90, check=False)
         if proc.returncode:
             raise RuntimeError(f"gh pr {args[0]} exited with status {proc.returncode}")
         return proc.stdout

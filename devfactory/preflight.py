@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .privacy import local_environment
+from .privacy import worker_environment
+from .journal import run_process
 from .roles import RoleConfigs
 
 
@@ -47,15 +48,15 @@ def install(source, destination):
         os.replace(stage, destination)
 
 
-def probe(argv, cwd):
+def probe(argv, cwd, purpose="configured_probe"):
     if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
         raise ValueError("probe requires an argument array")
-    return subprocess.run(argv, cwd=cwd, env=local_environment(os.environ), capture_output=True,
-                          text=True, timeout=30, check=False)
+    return run_process("probe", purpose, argv, cwd=cwd, env=worker_environment(os.environ), capture_output=True,
+                       text=True, timeout=30, check=False)
 
 
 def auth_reason(executable, cwd):
-    result = probe([executable, "auth", "status", "--json"], cwd)
+    result = probe([executable, "auth", "status", "--json"], cwd, "claude_auth_status")
     try:
         value = json.loads(result.stdout)["loggedIn"]
     except (ValueError, TypeError, KeyError):
@@ -71,22 +72,24 @@ def github_access(controller, state, name, target):
     cfg = controller.profile["repos"][name]
     branch = cfg["branches"][state["issue"]["type"]].format(issue=state["key"])
     sha = state["manifest"]["members"][name]["refs"].get("refs/heads/" + branch, sha)
-    tree = probe(["git", "rev-parse", sha + "^{tree}"], git_dir).stdout.strip()
+    tree = probe(["git", "rev-parse", sha + "^{tree}"], git_dir, "git_rev_parse").stdout.strip()
     commit = probe(["git", "-c", "user.name=Dev Factory", "-c", "user.email=fixture@example.invalid",
-                    "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", sha, "-m", "preflight"], git_dir)
+                    "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", sha, "-m", "preflight"],
+                   git_dir, "git_commit_tree")
     if commit.returncode:
         return "git_commit_unavailable"
     slug = target["repository"]
     remote = target.get("git_remote", f"https://github.com/{slug}.git")
-    if probe(["git", "push", "--dry-run", "--", remote, commit.stdout.strip()+":refs/heads/"+branch], git_dir).returncode:
+    if probe(["git", "push", "--dry-run", "--", remote, commit.stdout.strip()+":refs/heads/"+branch],
+             git_dir, "git_dry_run_push").returncode:
         return "git_push_unavailable"
     gh = target.get("gh", "gh")
-    lookup = probe([gh, "api", "repos/" + slug], git_dir)
+    lookup = probe([gh, "api", "repos/" + slug], git_dir, "github_permissions")
     if lookup.returncode or not json.loads(lookup.stdout).get("permissions", {}).get("push"):
         return "github_write_unavailable"
     if not target.get("pr_permission_probe"):
         return "github_pr_permission_unconfirmed"
-    check = probe(target["pr_permission_probe"], git_dir)
+    check = probe(target["pr_permission_probe"], git_dir, "github_pr_permission_probe")
     if check.returncode or check.stdout.strip() != "allowed":
         return "github_pr_permission_unavailable"
     return None
@@ -129,10 +132,10 @@ def check(controller, state, *, integration=False):
             if name in names:
                 observe("github_" + name, lambda: github_access(controller, state, name, target))
     docker = cfg.get("docker")
-    if docker:
+    if docker and (integration or not docker.get("integration_only")):
         def engine():
             result = probe([docker.get("executable", "docker"), "--context", docker["context"],
-                            "info", "--format", "{{.ID}}"], directory)
+                            "info", "--format", "{{.ID}}"], directory, "docker_info")
             if result.returncode:
                 return "docker_unavailable"
             actual = result.stdout.strip()
@@ -143,7 +146,9 @@ def check(controller, state, *, integration=False):
     for spec in cfg.get("probes", []):
         if spec.get("repos") and not names.intersection(spec["repos"]):
             continue
-        if integration and not spec.get("at_integration"):
+        if spec.get("integration_only") and not integration:
+            continue
+        if integration and not (spec.get("at_integration") or spec.get("integration_only")):
             continue
         def execute():
             result = probe(spec["argv"], directory)

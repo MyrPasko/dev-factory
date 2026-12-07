@@ -202,7 +202,7 @@ def metrics(root, measured, mode):
     result = read(root/"result.json") if (root/"result.json").is_file() else {"checks":[],"head":{},
                 "status":"budget_stop" if measured.get("timed_out") else "failed", "operator_interventions":0,
                 "reason":"wall time limit" if measured.get("timed_out") else measured["diagnostic"]}
-    subtotals = {k: sum(r["usage"].get(k, 0) for r in end.values()) for k in COUNTERS}
+    subtotals = {k: sum(r.get("reported_subtotals", r["usage"]).get(k, 0) for r in end.values()) for k in COUNTERS}
     if measured.get("timed_out"):
         result.update(status="budget_stop", reason="wall time limit")
     first_usage = end.get(min(start), {}).get("usage", {}) if start else {}

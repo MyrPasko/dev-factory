@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+from .journal import active, persist
+
 
 def measure(argv, cwd, env, timeout=120):
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
@@ -25,6 +27,10 @@ def measure(argv, cwd, env, timeout=120):
                     "diagnostic": str(exc), "unavailable": True}
         timed_out = False
         try:
+            call = active.get()
+            if call is not None and call["kind"] == "command":
+                call["pid"] = child.pid
+                persist(call)
             while True:
                 pid, status, usage = os.wait4(child.pid, os.WNOHANG)
                 if pid:
