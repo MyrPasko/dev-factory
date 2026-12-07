@@ -1,4 +1,4 @@
-"""Opt-in service adapters. The fixture launcher never constructs these clients."""
+"""Opt-in service adapters for issue inputs and revision-bound PR delivery."""
 
 from __future__ import annotations
 
@@ -194,7 +194,7 @@ class GitHubDelivery:
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or branch == target["base"]:
             raise ValueError("invalid task branch or repository")
         git(source, "check-ref-format", "refs/heads/" + branch)
-        remote = f"https://github.com/{slug}.git"
+        remote = target.get("git_remote") or f"https://github.com/{slug}.git"
         dest = "refs/heads/" + branch
 
         def remote_head():
@@ -212,64 +212,40 @@ class GitHubDelivery:
             "commit_url": f"https://github.com/{slug}/commit/{sha}",
         }
 
-    @staticmethod
-    def _gh(slug, args):
-        proc = subprocess.run(
-            ["gh", "pr", *args, "--repo", slug], capture_output=True, text=True, timeout=90, check=False
-        )
+    def _gh(self, slug, args):
+        target = next(t for t in self.targets.values() if t["repository"] == slug)
+        proc = subprocess.run([target.get("gh", "gh"), "pr", *args, "--repo", slug],
+                              capture_output=True, text=True, timeout=90, check=False)
         if proc.returncode:
             raise RuntimeError(f"gh pr {args[0]} exited with status {proc.returncode}")
         return proc.stdout
 
+    def inspect(self, repo, branch):
+        target = self.targets[repo]
+        slug, base = target["repository"], target["base"]
+        fields = "url,state,isDraft,baseRefName,headRefName,headRefOid,isCrossRepository,statusCheckRollup"
+        rows = json.loads(self._gh(slug, ["list", "--state", "open", "--base", base,
+                                        "--head", branch, "--json", fields]))
+        rows = [r for r in rows if r["isCrossRepository"] is False]
+        if not rows:
+            return None
+        if len(rows) != 1:
+            raise RuntimeError("ambiguous open pull requests")
+        pr = rows[0]
+        if (pr["state"] != "OPEN" or pr["isDraft"] or pr["headRefName"] != branch or
+                pr["baseRefName"] != base or not pr["url"] or not pr["headRefOid"]):
+            raise RuntimeError("unexpected pull request identity or state")
+        return dict(repo=repo, repository=slug, branch=branch, base=base, sha=pr["headRefOid"], url=pr["url"],
+                    state="open", draft=False, ci=pr["statusCheckRollup"], checks_url=pr["url"]+"/checks")
+
     def publish(self, repo, branch, sha, source):
         result = self.push(repo, branch, sha, source)
         target = self.targets[repo]
-        slug, base = target["repository"], target["base"]
-        fields = (
-            "url,state,isDraft,baseRefName,headRefName,headRefOid,isCrossRepository,statusCheckRollup"
-        )
-
-        def find():
-            rows = json.loads(
-                self._gh(
-                    slug, ["list", "--state", "open", "--base", base, "--head", branch, "--json", fields]
-                )
-            )
-            return [r for r in rows if r["isCrossRepository"] is False]
-
-        rows = find()
-        if not rows:
-            self._gh(
-                slug,
-                [
-                    "create",
-                    "--base",
-                    base,
-                    "--head",
-                    branch,
-                    "--title",
-                    branch,
-                    "--body",
-                    f"Stage 2 engineering checks completed for candidate {sha}.",
-                ],
-            )
-            rows = find()
-        if len(rows) != 1:
-            raise RuntimeError("expected exactly one matching open PR")
-        pr = rows[0]
-        if (
-            pr["state"] != "OPEN"
-            or pr["isDraft"]
-            or pr["headRefOid"] != sha
-            or pr["headRefName"] != branch
-            or pr["baseRefName"] != base
-        ):
+        receipt = self.inspect(repo, branch)
+        if receipt is None:
+            self._gh(target["repository"], ["create", "--base", target["base"], "--head", branch,
+                     "--title", branch, "--body", f"Stage 2 engineering checks completed for candidate {sha}."])
+            receipt = self.inspect(repo, branch)
+        if receipt is None or receipt["sha"] != sha:
             raise RuntimeError("published PR differs from the verified candidate")
-        return {
-            **result,
-            "url": pr["url"],
-            "state": "open",
-            "draft": False,
-            "ci": pr["statusCheckRollup"],
-            "checks_url": pr["url"] + "/checks",
-        }
+        return {**result, **receipt}

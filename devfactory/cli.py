@@ -14,6 +14,7 @@ from .controller import Controller
 from .fixture import ScriptedWorker, make_fixture
 from .store import Store
 from .workers import ClaudeWorker
+from .services import GitHubDelivery
 
 
 def build(directory, worker=None):
@@ -23,7 +24,14 @@ def build(directory, worker=None):
         profile["role_configs"] = str((root / profile["role_configs"]).resolve())
     store = Store(root / "state")
     jira = FixtureJira(root / "issues.json", store)
-    delivery = LocalPublication({k: v["remote"] for k, v in profile["repos"].items()}, store)
+    target = profile.get("delivery", {})
+    mode = target.get("kind", "local")
+    if mode == "github":
+        delivery = GitHubDelivery(target["targets"])
+    elif mode == "local":
+        delivery = LocalPublication({k: v["remote"] for k, v in profile["repos"].items()}, store)
+    else:
+        raise ValueError(f"unknown delivery mode {mode}")
     if worker is None and profile.get("worker", {}).get("kind") == "claude":
         worker = ClaudeWorker(profile["worker"].get("executable", "claude"))
     return Controller(
@@ -59,7 +67,7 @@ def main():
     child = sub.add_parser("_drive", help=argparse.SUPPRESS)
     child.add_argument("run")
     child.add_argument("descriptor", type=int)
-    for name in ["status", "resume", "freeze", "continue-product"]:
+    for name in ["status", "resume", "reconcile", "freeze", "continue-product"]:
         action = sub.add_parser(name)
         action.add_argument("run")
         if name == "resume":
@@ -142,6 +150,9 @@ def main():
                     "saved",
                     "checked",
                     "story_review",
+                    "release_status",
+                    "local_delivery",
+                    "release_inputs",
                     "publications",
                     "version",
                 )

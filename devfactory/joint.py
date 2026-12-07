@@ -110,6 +110,12 @@ def run(controller, state, trees, revisions, children, cfg):
                     result["failure"] = {**failure, "diagnostic": failure.get("diagnostic") or measured["diagnostic"]}
                 else:
                     facts = accept_report(json.loads(report.read_text()), expected, spec, directory)
+                    release_inputs = state.get("release_inputs", {})
+                    if release_inputs and revisions == {n: item["head"] for n, item in release_inputs.items()}:
+                        from .release import artifact_inputs
+                        resolved = {n: item["artifacts"] for n, item in state["release_inputs"].items() if item["artifacts"]}
+                        if artifact_inputs(facts, spec) != resolved:
+                            raise ValueError("joint artifacts differ from the observed release inputs")
                     result.update(evidence=facts, binding=digest([expected, facts]), passed=True)
             except (OSError, KeyError, TypeError, ValueError) as exc:
                 result["failure"] = {"kind": "evidence", "diagnostic": str(exc)}
