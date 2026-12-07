@@ -36,17 +36,18 @@ def reject(root, command, issue, run, reason, message):
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
-        print("driver doctor ISSUE [RUN]\ndriver {session,reopen,start,resume,wait,status,attach,evidence} ISSUE RUN")
+        print("driver {session,doctor} ISSUE [RUN]\ndriver {reopen,start,resume,wait,status,attach,evidence} ISSUE RUN")
         return 0
     os.umask(0o077)
     root = Path(__file__).resolve().parent
     command = args[0] if args[0] in COMMANDS else None
     issue = args[1] if len(args) > 1 and IDENTIFIER.fullmatch(args[1]) else None
-    run_argument = args[2] if len(args) > 2 and (command != "doctor" or not args[2].startswith("-")) else None
+    optional_run = command in ("doctor", "session")
+    run_argument = args[2] if len(args) > 2 and (not optional_run or not args[2].startswith("-")) else None
     run = run_argument if run_argument and IDENTIFIER.fullmatch(run_argument) else None
-    if not command or not issue or (command != "doctor" or run_argument is not None) and not run:
+    if not command or not issue or (not optional_run or run_argument is not None) and not run:
         reject(root, command, issue, run, "invalid_invocation",
-               "expected a valid command, installed issue, and (except for doctor) an attempt ID")
+               "expected a valid command, installed issue, and an attempt ID when required")
     pin = root / "deployments" / (issue + ".json")
     if run:
         launch = root / "attempts" / issue / run / "launch.json"

@@ -7,17 +7,18 @@ The following example uses the synthetic issue `DEMO-1`. Set the two paths to th
 ```sh
 python3.12 scripts/install-local-dev.py --local-dev "$LOCAL_DEV" --profile-source "$PROFILE_SOURCE" --issue DEMO-1
 cd "$LOCAL_DEV"
-./local-devfactory/v2/driver doctor DEMO-1
-./local-devfactory/v2/driver session DEMO-1 pilot-02
+./local-devfactory/v2/driver session DEMO-1
 ```
 
-`doctor` verifies installed profile assets, required local sources, role documents and configured dependencies from the installed driver environment. It reports start, repository assignment and joint-gate checks separately. A remote Git capture and live Figma reading may be deferred. Locally checked refs include their source and exact SHA. A local ref check can pass before the remote is contacted.
+`session ISSUE [RUN]` reports an open material question or a local startup failure before Git capture. Otherwise it opens Claude Code in Local Dev with a prompt to run the driver's `start` command and report its result. Omit `RUN` to generate an ID. The driver locks that ID to the installed release and profile. Dependencies that require captured refs or candidate code are checked during the run.
+
+Run `doctor ISSUE` for detailed diagnostics. It verifies installed profile assets, required local sources, role documents and configured dependencies from the installed driver environment. It reports start, repository assignment and joint-gate checks separately. A remote Git capture and live Figma reading may be deferred. Locally checked refs include their source and exact SHA. A local ref check can pass before the remote is contacted.
 
 Use an explicit Docker context and its dedicated engine ID in the private profile. An image probe using that context waits for the engine identity check. The report distinguishes denied access, an absent context or socket, an unreachable or wrong engine, and a missing image. A deferred image check and a probe that could not verify the image have their own results. Private wrapper probes can declare a `diagnostic` of `docker_engine` or `docker_image` and emit an allowlisted `DEVFACTORY_PROBE_REASON=...` line on stderr. Existing wrappers that omit the Docker failure details may still return a generic failure. Raw probe output stays out of the evidence.
 
-When the runtime lives elsewhere, pass the actual Local Dev checkout to the installer with `--session-directory`. The `session` command opens Claude Code there and binds its UUID to the attempt. A later invocation can report the invoking session UUID supplied by its caller with `--operator-session` or provided by `CLAUDE_CODE_SESSION_ID`. If the caller knows the background job identifier, pass it as `--background-id`. These identities and the run ID are separate fields.
+When the runtime lives elsewhere, pass the actual Local Dev checkout to the installer with `--session-directory`. The `session` command runs Claude Code there and binds its UUID to the attempt. The initial prompt supplies that UUID to `start`. Other invocations can pass it with `--operator-session` or through `CLAUDE_CODE_SESSION_ID`. If the caller knows the background job identifier, pass it as `--background-id`.
 
-From the verified Local Dev working directory, use the absolute wrapper path. This sequence exports evidence after `wait` and preserves the wait status if evidence export also fails.
+Use `start ISSUE RUN` for a headless launch from Local Dev. The following example also monitors the run and exports its evidence.
 
 ```sh
 (
@@ -35,7 +36,7 @@ From the verified Local Dev working directory, use the absolute wrapper path. Th
 )
 ```
 
-`start` acknowledges the checkpoint as soon as the driver owns preparation. `status` shows the current phase, last activity, cause and next action as JSON. Use `status --detail` for the pinned manifest. `wait` returns 0 for completion, 2 for a workflow pause and 1 for an interrupted driver or failed preparation. The operator section can show an interrupted or lost monitor while the driver still owns the attempt. Another terminal can run `status`, `wait`, or `attach --follow --calls` for the same ID. Run `doctor DEMO-1 pilot-02` to save a fresh preflight report next to that attempt.
+`start` returns the run ID as soon as the driver owns preparation. A known material question pauses a direct `start` before capture and can be resolved with a revised input for the same ID. `status` shows the current phase, last activity, cause and next action as JSON. Use `status --detail` for the pinned manifest. `wait` returns 0 for completion, 2 for a workflow pause and 1 for an interrupted driver or failed preparation. The operator section can show an interrupted or lost monitor while the driver still owns the attempt. Another terminal can run `status`, `wait`, or `attach --follow --calls` for the same ID. Run `doctor DEMO-1 pilot-02` to save a fresh preflight report next to that attempt.
 
 After correcting a recoverable failure, use `resume` for the same ID. If an older attempt has only journal rows and no preparation checkpoint, use `start` with that ID and its original inputs. The driver validates the evidence and keeps compatible saved snapshots. Supply a revised prepared story with `resume --prepared FILE` after a requirements pause. Use a new ID for a fresh experiment. To reopen the operator conversation, run:
 
