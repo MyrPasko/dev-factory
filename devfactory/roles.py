@@ -1,5 +1,6 @@
 import subprocess
 import tomllib
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 from .contracts import ROLES, digest
@@ -9,6 +10,15 @@ class RoleConfigError(ValueError):
     pass
 
 
+@cache
+def packaged_models():
+    models = {}
+    for path in Path(__file__).with_name("role_configs").glob("*.toml"):
+        config = tomllib.loads(path.read_text())
+        models[config["scope"], config["role"]] = {"model": config["model"], "effort": config["effort"]}
+    return models
+
+
 class RoleConfigs:
     def __init__(self, directory):
         self.configs = {}
@@ -16,6 +26,15 @@ class RoleConfigs:
         for path in sorted(Path(directory).glob("*.toml")):
             config = tomllib.loads(path.read_text())
             key = (config["scope"], config["role"])
+            if key not in packaged_models():
+                raise RoleConfigError(f"unknown role in {path.name}")
+            # Older installed profiles inherit any missing model settings from the packaged role.
+            config = {**packaged_models()[key], **config}
+            model = config["model"]
+            if not isinstance(model, str) or not model or model.startswith("-") or any(c.isspace() for c in model):
+                raise RoleConfigError(f"invalid model in {path.name}")
+            if config["effort"] not in ("low", "medium", "high", "xhigh", "max"):
+                raise RoleConfigError(f"invalid effort in {path.name}")
             if key in self.configs or not isinstance(config["system_prompt"], str) or not config["system_prompt"].strip():
                 raise RoleConfigError(f"invalid or duplicate prompt in {path.name}")
             tools = config["tools"]
@@ -50,4 +69,5 @@ class RoleConfigs:
                         raise RoleConfigError(f"missing {repo}@{revision}:{path}")
                     self.blobs[key] = result.stdout.decode()
                 context[repo].append(dict(source=path, revision=revision, text=self.blobs[key]))
-        return dict(instruction=config["system_prompt"], tools=config["tools"], context=context)
+        return dict(instruction=config["system_prompt"], tools=config["tools"], context=context,
+                    model=config["model"], effort=config["effort"])

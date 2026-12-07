@@ -2,16 +2,17 @@ import json
 import os
 import subprocess
 
-from .journal import record_usage
+from .journal import active, record_usage
 from .privacy import local_environment
 
 
 class ClaudeWorker:
     """Run scoped Claude sessions. The host applies validated edits."""
 
-    def __init__(self, executable="claude", timeout=180):
+    def __init__(self, executable="claude", timeout=180, *, model=None, effort=None):
         self.executable = executable
         self.timeout = timeout
+        self.model, self.effort = model, effort
 
     @staticmethod
     def _session_args(session):
@@ -48,7 +49,17 @@ class ClaudeWorker:
             "--settings",
             json.dumps({"disableAllHooks": True}),
         ]
-        payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session")}
+        # A controlled comparison pins both arms to the same model and effort.
+        model = self.model or request.get("model")
+        effort = self.effort or request.get("effort")
+        if model:
+            args.extend(["--model", model])
+        if effort:
+            args.extend(["--effort", effort])
+        call = active.get()
+        if call is not None:
+            call.update(requested_model=model, requested_effort=effort)
+        payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session", "model", "effort")}
         session = request.get("session") or {}
         def invoke(command, data):
             return subprocess.run(command, input=json.dumps(data), cwd=checkout, text=True,

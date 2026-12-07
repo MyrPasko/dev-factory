@@ -7,15 +7,22 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 active = ContextVar("devfactory_call", default=None)
+usage_listener = ContextVar("devfactory_usage_listener", default=None)
 COUNTERS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
 
 def record_usage(envelope):
     call = active.get()
+    usage = envelope.get("usage") or {}
+    counters = {name: usage[name] for name in COUNTERS if type(usage.get(name)) is int and usage[name] >= 0}
+    listener = usage_listener.get()
+    if listener is not None:
+        listener(counters)
     if call is None:
         return
-    usage = envelope.get("usage") or {}
-    call["usage"] = {name: usage[name] for name in COUNTERS if type(usage.get(name)) is int}
+    if isinstance(envelope.get("modelUsage"), dict):
+        call["reported_models"] = sorted(envelope["modelUsage"])
+    call["usage"] = counters
     call["coverage"] = "reported" if len(call["usage"]) == len(COUNTERS) else "partial_or_missing"
 
 

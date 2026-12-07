@@ -20,7 +20,7 @@ from .preflight import check as check_environment
 from .prepared import PreparedStory
 from .edits import InvalidBatch
 from . import planning, delegation, repository_gate, joint, acceptance, release
-from .roles import RoleConfigs, RoleConfigError
+from .roles import RoleConfigs, RoleConfigError, packaged_models
 
 disable_exports()
 
@@ -72,7 +72,7 @@ class Controller:
         self.jira, self.delivery, self.worker = jira, delivery, worker
         self.context = context or LocalContext(profile.get("context", []))
         self.role_configs = RoleConfigs(profile["role_configs"]) if profile.get("role_configs") else None
-        roles_version = self.role_configs.version if self.role_configs else digest(ROLES)
+        roles_version = self.role_configs.version if self.role_configs else digest([ROLES, sorted(packaged_models().items())])
         self.version = digest([WORKFLOW, profile, roles_version])
         self.versions = dict(controller=WORKFLOW, profile=digest(profile), roles=roles_version,
                              verifier=digest([profile.get("preflight", {}).get("assets"), profile.get("integration"), {k: v.get("unit") for k, v in profile["repos"].items()}]))
@@ -483,11 +483,14 @@ class Controller:
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyError) as exc:
             # Do not leak external response bodies or worker prompts into diagnostics.
             pause(s, "operation_failed", node, type(exc).__name__)
+        if s["kind"] == "product" and s["status"] == "done":
+            for session in s.get("sessions", {}).values():
+                session["closed"] = True
         self.store.event(s, node, s.get("reason") or s["next"], f"checkpoint/{s['id']}/{node}")
 
     def _request(self, s, role, schema):
         context = {a["repo"]: self.context.select(role, a["repo"], a) for a in s["assignments"]}
-        configured = dict(instruction=ROLES[role], context=context)
+        configured = dict(instruction=ROLES[role], context=context, **packaged_models()[s["kind"], role])
         if self.role_configs:
             sources = {}
             names = list(s["manifest"]["members"]) if s["kind"] == "product" and s.get("prepared_revision") else [a["repo"] for a in s["assignments"]]
@@ -515,16 +518,24 @@ class Controller:
             schema=schema.json_schema(),
         )
 
-    def _session(self, s, role):
-        if s["kind"] != "repository" or role not in {"executor", "reviewer", "test_writer", "requirements"}:
+    def _session(self, s, role, review_identity=None):
+        product = s["kind"] == "product"
+        if product and not s.get("prepared_revision"):
+            return None
+        if not product and role not in {"executor", "reviewer", "test_writer", "requirements"}:
             return None
         sessions = s.setdefault("sessions", {})
-        current = sessions.get(role)
-        fresh = current is None or current.get("closed")
-        if role == "requirements" and current and current.get("sha") != s["sha"]:
-            fresh = current.get("verdict") != "gap"
+        current = sessions.get(role, {})
+        fresh = not current or current.get("closed", False)
+        if product:
+            binding = digest([s["issue"]["fingerprint"], s["initial_git"], review_identity])
+            fresh = fresh or current.get("binding") != binding
+        elif role == "requirements" and current.get("sha") != s["sha"]:
+            fresh = fresh or current.get("verdict") != "gap"
         if fresh:
-            current = sessions[role] = {"id": str(uuid.uuid4()), "sent": False, "sha": s["sha"]}
+            current = sessions[role] = {"id": str(uuid.uuid4()), "sent": False, "sha": s.get("sha")}
+            if product:
+                current["binding"] = binding
             self.store.save(s)
         return current
 
@@ -548,8 +559,9 @@ class Controller:
             binding = delegation.inputs(s.get("contract"), s["assignments"][0], s["issue"])
             request["compatible"] = offered["base"] == s["base"] and offered.get("inputs") == binding
             request["candidate"] = offered["sha"]
+        review_identity = None
         if product_review:
-            cached, _ = acceptance.current(s)
+            cached, review_identity = acceptance.current(s)
             pending = sorted(acceptance.expected(s) - cached.keys())
             if not pending:
                 self._finish_review(s, [])
@@ -559,7 +571,7 @@ class Controller:
             cfg = self.profile["repos"][s["repo"]]
             request["scheduled_checks"] = ["vitest", "typecheck", "lint"] if "web_gate" in cfg else ["unit"]
             request["polish_change"] = s.get("polish_change")
-        session = self._session(s, role)
+        session = self._session(s, role, review_identity)
         product_planner = s["kind"] == "product" and role == "planner"
         if product_planner:
             request["timeout_seconds"] = 900
@@ -580,7 +592,11 @@ class Controller:
             else:
                 import tempfile
 
-                cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                if session:
+                    cwd = self.store.root / "sessions" / session["id"]
+                    cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+                else:
+                    cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 if shared:
                     sources = s["manifest"]["members"]
                     if product_review:
@@ -592,22 +608,23 @@ class Controller:
                     request["sources"] = {n: {"sha": m["sha"], "access": m["access"]} for n, m in sources.items()}
                     for name, member in sources.items():
                         bare = self.store.root / "git" / s["id"] / name
-                        git(cwd, "clone", "--quiet", "--shared", "--no-checkout", bare, cwd / name)
-                        git(cwd / name, "checkout", "--quiet", "--detach", member["sha"])
+                        GitRepo(bare, bare).session_checkout(cwd / name, member["sha"])
                     if role == "plan_evaluator":
                         request["plan_diagnostics"] = planning.contract_errors(
                             s["plan"], s["issue"], sources, cwd, s.get("contract"))
             for attempt in range(3):
                 try:
                     with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:
+                        call.update(configured_model=request["model"], configured_effort=request["effort"])
                         if session:
                             request["session"] = {"id": session["id"], "resume": session["sent"]}
                             call["session"] = session["id"]
+                            call["resumed"] = session["sent"]
                             session["sent"] = True
                             self.store.save(s)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
                         if product_review:
-                            acceptance.validate(s, out)
+                            acceptance.validate(self, s, out, cwd, sources)
                         if role == "requirements" and "evidence" in out and isinstance(out["evidence"], dict):
                             expected = set(s["assignments"][0]["criteria"])
                             supplied = set(out["evidence"])

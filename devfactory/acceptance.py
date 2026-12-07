@@ -4,6 +4,15 @@ from typing import Literal
 from pydantic import Field, TypeAdapter
 
 from .contracts import Identifier, Model, ReportError, Text, digest
+from .planning import Source, source_errors
+
+
+class GateReference(Model):
+    repo: Identifier
+    sha: Text
+    command: Text
+    path: str | None = None
+    case: str | None = None
 
 
 class Claim(Model):
@@ -12,6 +21,8 @@ class Claim(Model):
     decision: Literal["proven", "missing", "code_defect", "contract_defect"]
     reason: Text
     scenarios: list[Text] = []
+    sources: list[Source] = []
+    gates: list[GateReference] = []
     check: str | None = None
     repo: Identifier | None = None
 
@@ -28,10 +39,23 @@ def expected(state):
     return {(clause["criterion"], fact) for clause in state["contract"]["clauses"] for fact in clause["observations"]}
 
 
-def supported(claim, scenarios):
+def supported(claim, state):
+    scenarios = state["checked"]["evidence"]["scenarios"]
+    revisions = state["checked"]["inputs"]["revisions"]
     refs = claim["scenarios"]
-    return (bool(refs) and all(ref in scenarios and scenarios[ref]["passed"] for ref in refs)
-            and any(claim["fact"] in scenarios[ref]["facts"] for ref in refs))
+    kinds = set()
+    if refs and all(ref in scenarios and scenarios[ref]["passed"] for ref in refs):
+        if any(claim["fact"] in scenarios[ref]["facts"] for ref in refs):
+            kinds.add("scenario")
+    for field, kind in (("sources", "source"), ("gates", "repository_gate")):
+        citations = claim.get(field, [])
+        if citations and all(c["sha"] == revisions.get(c["repo"]) for c in citations):
+            kinds.add(kind)
+    allowed = {"source", "repository_gate", "scenario"}
+    for clause in state["contract"]["clauses"]:
+        if clause["criterion"] == claim["criterion"] and claim["fact"] in clause.get("proof_types", {}):
+            allowed &= set(clause["proof_types"][claim["fact"]])
+    return bool(kinds & allowed)
 
 
 def current(state):
@@ -44,10 +68,10 @@ def current(state):
     old = state.get("story_review", {})
     return { (c["criterion"], c["fact"]): c for c in old.get("claims", [])
              if old.get("identity") == identity and c["decision"] == "proven" and
-             supported(c, checked["evidence"]["scenarios"]) }, identity
+             supported(c, state) }, identity
 
 
-def validate(state, result):
+def validate(controller, state, result, directory, sources):
     cached, _ = current(state)
     required = expected(state) - cached.keys()
     claims = result["claims"]
@@ -55,8 +79,19 @@ def validate(state, result):
     if received != required or len(claims) != len(received):
         raise ReportError("Assess each outstanding criterion observation exactly once.")
     for c in claims:
-        if c["decision"] == "proven" and not supported(c, state["checked"]["evidence"]["scenarios"]):
-            raise ReportError("Proven observations require matching facts on the tested candidate set.")
+        errors = source_errors(c["sources"], sources, directory)
+        if errors:
+            raise ReportError(" ".join(errors))
+        for ref in c["gates"]:
+            child_id = state["children"].get(ref["repo"])
+            gate = controller.status(child_id)["checked"] if child_id else {}
+            rows = [r for r in gate.get("commands", []) if r["name"] == ref["command"] and r["exit"] == 0]
+            if not gate.get("passed") or gate.get("sha") != ref["sha"] or not rows:
+                raise ReportError("Repository check citation must identify a passing command on the current candidate.")
+            if ref.get("case") and not any(ref["case"] in r.get("cases", {}).get(ref.get("path"), {}) for r in rows):
+                raise ReportError("The cited case is absent from the command receipt.")
+        if c["decision"] == "proven" and not supported(c, state):
+            raise ReportError("Proven observations require relevant, revision-bound evidence of an accepted type.")
         if c["decision"] == "missing" and not c.get("check"):
             raise ReportError("Name the missing fact and the simplest sufficient check.")
         if c["decision"] == "code_defect" and (c.get("repo") not in state["children"] or

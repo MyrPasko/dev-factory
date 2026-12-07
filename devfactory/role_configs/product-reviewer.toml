@@ -1,5 +1,7 @@
 scope = "product"
 role = "reviewer"
+model = "claude-fable-5-2[1m]"
+effort = "max"
 system_prompt = "Compare each story criterion with evidence on the tested revisions. Identify the exact missing observation or route a demonstrated defect to its owner."
 tools = ["Read", "Grep", "Glob", "StructuredOutput"]
 

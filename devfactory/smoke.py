@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .adapters import GitRepo, git
-from .contracts import RESPONSES, ROLES, Changes, LocalContext
+from .contracts import RESPONSES, ROLES, Changes, Edit, LocalContext
 from .privacy import local_environment
 from .workers import ClaudeWorker
 
@@ -45,6 +45,15 @@ def trace_sink():
                 os.environ["DEV_FACTORY_TRACE_PROBE_PORT"] = previous
             server.shutdown()
             thread.join()
+
+
+def _verify_worker_edit(repo, base, changes):
+    expected = Edit(path="sample.txt", content="verified\n")
+    if changes.edits != [expected]:
+        raise RuntimeError("worker did not apply scoped context")
+    candidate = repo.apply("probe", base, [changes.edits[0].model_dump()], "smoke")
+    if repo.baseline_text(candidate, [expected.path]).get(expected.path) != expected.content:
+        raise RuntimeError("unexpected candidate content")
 
 
 def main():
@@ -104,12 +113,7 @@ def main():
         }
         with repo.checkout(sha) as tree:
             out = Changes.model_validate(ClaudeWorker().run("executor", request, tree))
-        edits = [e.model_dump() for e in out.edits]
-        if edits != [{"path": "sample.txt", "content": "verified\n"}]:
-            raise RuntimeError("worker did not apply scoped context")
-        candidate = repo.apply("probe", sha, edits, "smoke")
-        if git(repo.path, "show", candidate + ":sample.txt") != "verified":
-            raise RuntimeError("unexpected candidate content")
+        _verify_worker_edit(repo, sha, out)
     if hits:
         raise RuntimeError("configured trace receiver observed traffic")
     print("PASS: real worker, scoped context, isolated edit, zero configured trace receiver requests")

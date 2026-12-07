@@ -28,7 +28,7 @@ def accept_report(report, expected, spec, directory):
     rows = report["scenarios"]
     observed = {r["name"]: r for r in rows}
     if (len(observed) != len(rows) or set(observed) != set(expected["scenarios"])
-            or any(r["passed"] is not True or not r.get("facts") for r in rows)):
+            or any(r["passed"] is not True or not isinstance(r.get("facts"), dict) or not r["facts"] for r in rows)):
         raise ValueError("missing, duplicated or unsuccessful named scenario")
     packages = report.get("packages", {})
     if set(packages) != set(spec.get("packages", {})):

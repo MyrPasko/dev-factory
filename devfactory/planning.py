@@ -25,6 +25,7 @@ class Clause(Model):
     consumers: list[Identifier]
     actions: dict[Identifier, Literal["change", "verify", "read", "undecided"]]
     observations: list[Text] = Field(min_length=1)
+    proof_types: dict[Text, list[Literal["scenario", "source", "repository_gate"]]] = {}
     sources: list[Source]
 
 
@@ -76,6 +77,8 @@ def contract_errors(plan, issue, sources, directory, previous=None):
         if sources.get(name, {}).get("access") != "write" or not set(a["criteria"]) <= issue["criteria"].keys():
             errors.append(f"Invalid authorization or criteria for {name}.")
     for c in clauses:
+        if c.get("proof_types", {}).keys() - set(c["observations"]) or any(not types for types in c.get("proof_types", {}).values()):
+            errors.append(f"Bind evidence types to named observations for {c['criterion']}.")
         parties = {c["producer"], *c["intermediaries"], *c["consumers"]}
         if not parties <= c["actions"].keys() or not c["actions"].keys() <= sources.keys():
             errors.append(f"Resolve every party for {c['criterion']}.")

@@ -52,6 +52,7 @@ class AcceptanceTests(unittest.TestCase):
             c = build(root)
             original = c.worker.run
             outstanding = []
+            review_sessions = []
             def worker(role, request, cwd):
                 out = original(role, request, cwd)
                 if role == "planner" and request["scope"] == "product":
@@ -61,6 +62,7 @@ class AcceptanceTests(unittest.TestCase):
                     self.assertEqual(git(cwd/"web","rev-parse","HEAD"), request["joint"]["inputs"]["revisions"]["web"])
                     self.assertTrue((cwd/"joint-evidence.json").exists())
                     outstanding.append(request["outstanding"])
+                    review_sessions.append((request["session"].copy(), cwd))
                     if len(outstanding) == 1:
                         ui = next(claim for claim in out["claims"] if claim["criterion"]=="UI")
                         ui.update(decision="proven", scenarios=["api","bundle"])
@@ -70,6 +72,9 @@ class AcceptanceTests(unittest.TestCase):
             s = c.start("DEMO-1", assignments, product=True, run="story", prepared=story)
             self.assertEqual(s["status"], "done", s.get("detail"))
             self.assertEqual(len(outstanding), 3)
+            self.assertEqual(len({(session["id"], cwd) for session, cwd in review_sessions}), 1)
+            self.assertEqual([session["resume"] for session, _ in review_sessions], [False, True, True])
+            self.assertTrue(s["sessions"]["reviewer"]["closed"])
             self.assertEqual(outstanding[-1], [("UI","message")])
             self.assertEqual(len(s["joint_history"]), 2)
             self.assertEqual(s["story_review"]["binding"], s["checked"]["binding"])
