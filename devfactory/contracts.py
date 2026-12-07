@@ -46,6 +46,7 @@ class Assignment(Model):
 class Plan(Model):
     verdict: Literal["propose"]
     steps: Annotated[list[Text], Field(min_length=1)]
+    refactor_criteria: list[Identifier] = []
     evidence: Annotated[list[Text], Field(min_length=1)]
 
 
@@ -75,9 +76,19 @@ class Changes(Model):
     evidence: Annotated[list[Text], Field(min_length=1)]
 
 
+class PolishChanges(Changes):
+    purpose: Literal["conventions", "refactor"] = "conventions"
+    criterion: Identifier | None = None
+
+
+class ReportError(ValueError):
+    """A role can correct its report without changing the candidate."""
+
+
 class Finding(Model):
     id: Identifier
     severity: Literal["blocking", "advisory"]
+    kind: Literal["code", "pending_gate"] = "code"
     expected: Text
     observed: Text
     reproduction: Text
@@ -86,6 +97,7 @@ class Finding(Model):
 class Review(Model):
     verdict: Literal["pass", "repair"]
     findings: list[Finding]
+    polish_impact: Literal["mechanical", "behavior", "tests"] | None = None
 
     @model_validator(mode="after")
     def consistent(self):
@@ -147,7 +159,7 @@ RESPONSES = {
         "reviewer": Review,
         "requirements": Coverage,
         "test_writer": Changes,
-        "polisher": Changes,
+        "polisher": PolishChanges,
     }.items()
 }
 

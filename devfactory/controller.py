@@ -32,6 +32,7 @@ from .contracts import (
     PRODUCT_PLAN,
     RESPONSES,
     ReuseDecision,
+    ReportError,
     ROLES,
     Assignment,
     ContextSource,
@@ -525,6 +526,9 @@ class Controller:
             binding = delegation.inputs(s.get("contract"), s["assignments"][0], s["issue"])
             request["compatible"] = offered["base"] == s["base"] and offered.get("inputs") == binding
             request["candidate"] = offered["sha"]
+        if role == "reviewer":
+            request["scheduled_checks"] = "The repository gate runs unit, lint and type checks after final polish."
+            request["polish_change"] = s.get("polish_change")
         session = self._session(s, role)
         product_planner = s["kind"] == "product" and role == "planner"
         if product_planner:
@@ -566,6 +570,16 @@ class Controller:
                             session["sent"] = True
                             self.store.save(s)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                        if role == "requirements" and "evidence" in out and isinstance(out["evidence"], dict):
+                            expected = set(s["assignments"][0]["criteria"])
+                            supplied = set(out["evidence"])
+                            if not supplied or supplied - expected or (out["verdict"] == "covered" and supplied != expected):
+                                raise ReportError(f"Use exactly the assigned criterion IDs for coverage: {sorted(expected)}")
+                        if role == "polisher" and out.get("purpose") == "refactor":
+                            criterion = out.get("criterion")
+                            if (criterion not in s["assignments"][0]["criteria"] or
+                                    criterion not in s["plan"].get("refactor_criteria", [])):
+                                raise ReportError("Refactoring requires a specific assigned criterion in the approved plan.")
                     if shared and role == "plan_evaluator" and out["verdict"] in ("accept", "revise"):
                         errors = [*request["plan_diagnostics"], *planning.source_errors(out["sources"], sources, cwd)]
                         if errors:
@@ -583,10 +597,10 @@ class Controller:
                         move(s, role)
                     self.store.save(s)
                     return
-                except (ValidationError, json.JSONDecodeError, KeyError):
+                except (ValidationError, json.JSONDecodeError, KeyError, ReportError) as exc:
                     self.store.event(s, role, "invalid_result", f"schema/{role}/{attempt + 1}")
                     request["validation_feedback"] = (
-                        "The previous result did not match the supplied role schema."
+                        str(exc) if isinstance(exc, ReportError) else "The previous result did not match the supplied role schema."
                     )
             else:
                 pause(s, "invalid_result", role)
@@ -678,7 +692,7 @@ class Controller:
             if verdict == "plan_gap":
                 s["feedback"] = out
                 move(s, "planner")
-            elif set(out["evidence"]) != set(s["assignments"][0]["criteria"]) or verdict == "gap":
+            elif verdict == "gap":
                 s["feedback"] = out
                 move(s, "executor")
             elif s.get("tests_at") != s["sha"]:
@@ -727,17 +741,26 @@ class Controller:
             move(s, "reviewer")
         elif p["role"] == "test_writer":
             s["tests_at"] = s["sha"]
-            move(s, "reviewer" if before != s["sha"] else "polisher")
+            if before != s["sha"]:
+                move(s, "reviewer")
+            else:
+                move(s, "unit" if s.get("polished_at") == s["sha"] else "polisher")
         else:
             s["polished_at"] = s["sha"]
+            if before != s["sha"]:
+                s["polish_change"] = {"from": before, "to": s["sha"]}
             move(s, "reviewer" if before != s["sha"] else "unit")
         del s["pending"]
 
     def _review(self, s, result):
-        blocking = [f for f in result["findings"] if f["severity"] == "blocking"]
+        polish = s.pop("polish_change", None)
+        blocking = [f for f in result["findings"] if f["severity"] == "blocking" and f["kind"] != "pending_gate"]
         if not blocking:
             s.update(targets=[], revised=[], repairs={})
-            move(s, "requirements")
+            if polish and polish["to"] == s["sha"] and result.get("polish_impact") == "mechanical":
+                move(s, "unit")
+            else:
+                move(s, "requirements")
             return
         ids = [f["id"] for f in blocking]
         s["repairs"] = {i: record for i, record in s["repairs"].items() if i in ids}
