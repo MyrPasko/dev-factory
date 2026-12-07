@@ -5,7 +5,10 @@ from typing import Literal
 
 from pydantic import Field, TypeAdapter
 
+from .requirements_sources import SourceUnavailable, expected_claims
+
 from .contracts import Assignment, Clarification, Dependency, Identifier, Model, Plan, Stop, Text
+from .verification import plan_errors as verification_plan_errors
 
 
 class Source(Model):
@@ -29,11 +32,21 @@ class Clause(Model):
     sources: list[Source]
 
 
+class RequirementClaim(Model):
+    finding: Identifier
+    criterion: Identifier
+    behavior: Text
+    observation: Text
+    sources: list[Identifier] = Field(min_length=1)
+
+
 class SharedPlan(Plan):
     contract: Text
     clauses: list[Clause] = Field(min_length=1)
     assignments: list[Assignment] = Field(min_length=1)
     affected: list[Identifier]
+    inspected_sources: list[Identifier] = []
+    requirement_claims: list[RequirementClaim] = []
 
 
 class Evaluation(Model):
@@ -42,10 +55,11 @@ class Evaluation(Model):
     sources: list[Source] = Field(min_length=1)
     consequences: Text
     corrections: list[Text]
+    inspected_sources: list[Identifier] = []
 
 
-PROPOSAL = TypeAdapter(SharedPlan | Clarification | Dependency | Stop)
-EVALUATION = TypeAdapter(Evaluation | Clarification | Stop)
+PROPOSAL = TypeAdapter(SharedPlan | Clarification | Dependency | Stop | SourceUnavailable)
+EVALUATION = TypeAdapter(Evaluation | Clarification | Stop | SourceUnavailable)
 
 
 def source_errors(refs, sources, directory):
@@ -68,6 +82,18 @@ def contract_errors(plan, issue, sources, directory, previous=None):
     clauses = plan["clauses"]
     if {c["criterion"] for c in clauses} != set(issue["criteria"]):
         errors.append("Cover each prepared criterion.")
+    expected = expected_claims(issue)
+    claims = plan.get("requirement_claims", [])
+    claimed = {(claim["finding"], claim["criterion"]): claim for claim in claims}
+    if len(claimed) != len(claims) or claimed.keys() - expected.keys():
+        errors.append("Use distinct prepared finding and criterion bindings.")
+    for key, claim in expected.items():
+        supplied = claimed.get(key)
+        if (not supplied or (supplied["behavior"], supplied["observation"]) !=
+                (claim["behavior"], claim["observation"]) or sorted(supplied["sources"]) != claim["sources"] or
+                not any(c["criterion"] == claim["criterion"] and claim["behavior"] in c["behavior"] and
+                        claim["observation"] in c["observations"] for c in clauses)):
+            errors.append(f"Bind the prepared behavior, exact sources and observation for {key[0]}/{key[1]}.")
     assigned = {a["repo"]: a for a in plan["assignments"]}
     if len(assigned) != len(plan["assignments"]) or not assigned.keys() <= sources.keys():
         errors.append("Assign each authorized repository once.")
@@ -93,4 +119,4 @@ def contract_errors(plan, issue, sources, directory, previous=None):
         for c in changed:
             if not {c["producer"], *c["intermediaries"], *c["consumers"]} <= set(plan["affected"]):
                 errors.append(f"Trace affected participants for {c['criterion']}.")
-    return errors
+    return [*errors, *verification_plan_errors(plan, issue)]

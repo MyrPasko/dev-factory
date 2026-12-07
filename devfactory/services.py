@@ -199,7 +199,7 @@ class GitHubDelivery:
 
         def remote_head():
             lines = git(source, "ls-remote", "--heads", remote, dest).splitlines()
-            return lines[0].split()[0] if lines else None
+            return {name: oid for oid, name in (line.split() for line in lines)}.get(dest)
 
         if remote_head() != sha:
             git(source, "push", remote, sha + ":" + dest)

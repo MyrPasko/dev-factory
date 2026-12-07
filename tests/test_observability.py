@@ -12,7 +12,7 @@ from unittest.mock import patch
 from devfactory.budget import BudgetStop, Ledger
 from devfactory.cli import build
 from devfactory.fixture import make_fixture
-from devfactory.journal import COUNTERS, operation, run_process, usage_listener
+from devfactory.journal import COUNTERS, latest_activity, operation, run_process, summarize_usage, usage_listener
 from devfactory.monitor import spawn
 from devfactory.store import Store
 from devfactory.workers import ClaudeWorker
@@ -62,6 +62,8 @@ class ObservabilityTests(unittest.TestCase):
             message("assistant", {"type":"tool_use", "id":"private-agent", "name":"Agent",
                                    "input":{"private-key":"private-value"}})
             message("assistant", {"type":"tool_use", "id":"private-read", "name":"Read"}, "private-agent")
+            emit({"type":"result", "parent_tool_use_id":"private-agent", "usage":{"input_tokens":99},
+                  "structured_output":{"response":{"text":"private-subagent-answer"}}})
             message("user", {"type":"tool_result", "tool_use_id":"private-read",
                              "is_error":True, "content":"private-diagnostic"}, "private-agent")
             message("user", {"type":"tool_result", "tool_use_id":"private-agent", "content":"private-result"})
@@ -103,6 +105,31 @@ class ObservabilityTests(unittest.TestCase):
             self.assertEqual(worker["unrecognized_model_count"], 1)
             self.assertEqual((fresh["cli_version"], fresh["reported_session"]),
                              ("2.1.99", "7c7bd97a-1bd4-4aa7-b400-e470a4d4a399"))
+            summary = summarize_usage(rows)
+            self.assertEqual((summary["invocations"], summary["worker_only_invocations"]), (2, 0))
+            self.assertEqual(summary["reported_subtotals"]["tool_calls"], 2)
+            self.assertEqual(summary["reported_subtotals"]["total_cost_usd"], .25)
+            self.assertEqual(summary["reported_subtotals"]["input_tokens"], 1)
+            self.assertEqual(summary["totals"]["wall_ns"], previous["duration_ns"] + fresh["duration_ns"])
+            self.assertIsNone(summary["totals"]["tool_calls"])
+            self.assertEqual(summary["missing_metrics"]["tool_calls"], 1)
+
+    def test_preparation_durations_and_latest_activity_include_updated_call_ids(self):
+        calls = [
+            {"id": 1, "attempt": "audit", "repo": "web", "kind": "git", "name": "snapshot",
+             "outcome": "completed", "started_ns": 41, "updated_ns": 66, "duration_ns": 25},
+            {"id": 2, "attempt": "audit", "repo": "web", "kind": "process", "name": "git",
+             "outcome": "observation_lost", "started_ns": 47, "recovered_ns": 61},
+        ]
+        summary = summarize_usage(calls, preparation={"requested_ns": 10, "acknowledged_ns": 40,
+            "members": {"web": {"captured_ns": 65, "refs": ["private-ref"]}}})
+        self.assertEqual(summary["preparation"], {"acknowledgement_ns": 30, "captured_ns": {"web": 65},
+            "snapshots": [{"id": 1, "attempt": "audit", "repo": "web", "outcome": "completed",
+                           "started_ns": 41, "duration_ns": 25}]})
+        self.assertEqual(latest_activity(calls), {"call_id": 1, "time_ns": 66, "role": None, "attempt": "audit",
+            "repo": "web", "kind": "git", "name": "snapshot", "outcome": "completed"})
+        self.assertNotIn("private-ref", json.dumps(summary))
+        self.assertIsNone(summary["totals"]["total_cost_usd"])
 
     def test_timeout_preserves_reported_tools_without_fabricating_usage(self):
         body = """
@@ -184,6 +211,12 @@ class ObservabilityTests(unittest.TestCase):
                 else:
                     self.assertEqual(worker.run("planner", {}, directory), {"outcome":"done"})
                 receipt = json.loads((directory / "budget.jsonl").read_text().splitlines()[-1])
+                store = Store(directory / "state", read_only=True)
+                self.addCleanup(store.close_thread)
+                summary = summarize_usage(store.calls("audit"))
+                self.assertEqual(summary["totals"]["input_tokens"], 5)
+                self.assertEqual(summary["totals"]["output_tokens"], None if incomplete else 5)
+                self.assertEqual(summary["reported_subtotals"]["output_tokens"], 3 if incomplete else 5)
                 self.assertEqual(receipt["reported_subtotals"]["input_tokens"], 5)
                 self.assertEqual(ledger.tokens["output_tokens"], 3 if incomplete else 5)
                 if incomplete:

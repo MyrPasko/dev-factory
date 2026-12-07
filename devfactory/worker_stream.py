@@ -19,15 +19,17 @@ def reference(value):
 
 
 class Events:
-    def __init__(self, process, worker, tools):
+    def __init__(self, process, worker, tools, observer=None):
         self.process = process
         self.worker = worker
+        self.observer = observer
         self.tools = set(tools) | {"Agent", "Task", "StructuredOutput"}
         self.rows = {}
         self.envelope = None
         self.missing_session = False
         self.initialized = False
         self.unmatched = 0
+        self.last_heartbeat = 0
 
     def read(self, raw):
         try:
@@ -38,8 +40,12 @@ class Events:
         if not isinstance(event, dict):
             return
         kind = event.get("type")
+        now = time.monotonic()
+        if kind in ("system", "assistant", "user", "stream_event", "result") and now - self.last_heartbeat >= 1:
+            persist(self.process)
+            self.last_heartbeat = now
         if kind == "result" or (kind is None and "structured_output" in event):
-            if self.envelope is not None:
+            if self.envelope is not None or event.get("parent_tool_use_id"):
                 return
             self.envelope = event
             if self.process:
@@ -50,13 +56,20 @@ class Events:
                     self.process["result_subtype"] = subtype
                 if isinstance(event.get("permission_denials"), list):
                     self.process["permission_denials"] = len(event["permission_denials"])
-                record_usage(event, call=self.process, notify=False)
-            record_usage(event, call=self.worker)
+            record_usage(event, call=self.process)
+            # Keep the role receipt for existing consumers. Only the CLI result reaches the budget.
+            record_usage(event, call=self.worker, notify=False)
             if event.get("is_error"):
                 self.missing_session |= "no conversation found" in str(event.get("result", "")).lower()
             return
         if kind == "system" and event.get("subtype") == "init":
             self.initialized = True
+            if self.observer:
+                self.observer(event)
+                exposed = event.get("tools")
+                if isinstance(exposed, list):
+                    self.process["reported_allowed_tools"] = sorted(
+                        {name for name in exposed if isinstance(name, str)} & self.tools)
             version = event.get("claude_code_version")
             if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
                 self.process["cli_version"] = version
@@ -77,6 +90,8 @@ class Events:
         for block in blocks:
             if not isinstance(block, dict):
                 continue
+            if self.observer and not event.get("parent_tool_use_id"):
+                self.observer(block)
             if block.get("type") in ("tool_use", "server_tool_use"):
                 self.start(block, event.get("parent_tool_use_id"))
             elif block.get("type") == "tool_result":
@@ -133,12 +148,12 @@ class Events:
         self.process["tool_results_without_start"] = self.unmatched
 
 
-def invoke(command, data, cwd, timeout, tools, mode):
+def invoke(command, data, cwd, timeout, tools, mode, *, observer=None):
     worker = active.get()
     with child_process("claude", mode) as row:
         row.update(coverage="not_reported", tool_coverage="unreported")
         persist(row)
-        events = Events(row, worker, tools)
+        events = Events(row, worker, tools, observer)
         # The bounded comparison owns its process group. Ordinary calls own a separate group.
         own_group = "DEV_FACTORY_PAIR_DEADLINE" not in os.environ
         with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

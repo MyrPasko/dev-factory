@@ -11,6 +11,7 @@ from pathlib import Path
 from .privacy import worker_environment
 from .journal import run_process
 from .roles import RoleConfigs
+from .snapshot import bare_path
 
 
 def asset(root, name):
@@ -67,7 +68,7 @@ def auth_reason(executable, cwd):
 
 
 def github_access(controller, state, name, target):
-    git_dir = controller.store.root / "git" / (state["parent"] or state["id"]) / name
+    git_dir = bare_path(controller.store.root, state["parent"] or state["id"], name)
     sha = state["initial_git"][name]
     cfg = controller.profile["repos"][name]
     branch = cfg["branches"][state["issue"]["type"]].format(issue=state["key"])
@@ -95,21 +96,69 @@ def github_access(controller, state, name, target):
     return None
 
 
-def check(controller, state, *, integration=False):
+DOCKER_REASONS = frozenset({
+    "docker_access_denied", "docker_context_missing", "docker_socket_missing", "docker_engine_unreachable",
+    "docker_engine_mismatch", "docker_image_missing", "docker_engine_unavailable", "docker_image_unverified",
+})
+
+
+def docker_failure(result, kind):
+    # Read a local diagnostic, but only persist controlled categories.
+    lines = (result.stderr or "").strip().splitlines()
+    for line in lines:
+        label, separator, reason = line.partition("=")
+        if separator and label == "DEVFACTORY_PROBE_REASON" and reason in DOCKER_REASONS:
+            return reason
+    message = "\n".join(lines).lower()
+    if any(fragment in message for fragment in ("permission denied", "operation not permitted", "access is denied")):
+        return "docker_access_denied"
+    if "context" in message and any(fragment in message for fragment in ("context not found", "does not exist",
+                                                                          "unable to resolve docker endpoint")):
+        return "docker_context_missing"
+    if "context" in message and any(fragment in message for fragment in ("must point to", "same engine")):
+        return "docker_engine_mismatch"
+    if "socket is unavailable" in message or ("no such file or directory" in message and ".sock" in message):
+        return "docker_socket_missing"
+    if any(fragment in message for fragment in ("cannot connect to the docker daemon", "connection refused",
+                                                  "error during connect", "daemon is not running")):
+        return "docker_engine_unreachable"
+    if kind == "docker_image" and any(fragment in message for fragment in ("no such image", "no such object",
+                                                                            "image not found")):
+        return "docker_image_missing"
+    return kind + ("_unavailable" if kind == "docker_engine" else "_unverified")
+
+
+def docker_image_probe(argv, docker):
+    if not docker or not isinstance(argv, list) or not argv or argv[0] != docker.get("executable", "docker"):
+        return False
+    context = docker["context"]
+    return (argv[1:5] == ["--context", context, "image", "inspect"] or
+            argv[1:4] == ["--context=" + context, "image", "inspect"])
+
+
+def check(controller, state, *, integration=False, only=None):
     profile = controller.profile
     cfg = profile.get("preflight", {})
     directory = controller.store.root.parent
     names = {a["repo"] for a in state["assignments"]}
     results = []
 
-    def observe(name, execute):
+    def observe(name, execute, *, force=False, deferred=None, docker_kind=None):
+        if only is not None and name not in only and not force:
+            return None
         with controller._operation(state, "command", name, "integration identity" if integration else "preflight") as call:
             try:
-                reason = execute()
+                reason = deferred or execute()
+            except FileNotFoundError:
+                reason = "docker_executable_missing" if docker_kind else name + "_unavailable:FileNotFoundError"
+            except PermissionError:
+                reason = "docker_executable_denied" if docker_kind else name + "_unavailable:PermissionError"
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 reason = name + "_unavailable:" + type(exc).__name__
             call["outcome"] = reason or "passed"
-            results.append({"check": name, "passed": not reason, "reason": reason})
+            status = "deferred" if deferred else "failed" if reason else "passed"
+            results.append({"check": name, "passed": not reason, "reason": reason, "status": status})
+            return reason
 
     if not integration:
         worker = profile.get("worker", {})
@@ -132,30 +181,40 @@ def check(controller, state, *, integration=False):
             if name in names:
                 observe("github_" + name, lambda: github_access(controller, state, name, target))
     docker = cfg.get("docker")
-    if docker and (integration or not docker.get("integration_only")):
+    selected = [spec for spec in cfg.get("probes", [])
+                if (only is None or spec["id"] in only)
+                and not (spec.get("repository_only") and state.get("kind") == "product")
+                and (not spec.get("repos") or names.intersection(spec["repos"]))
+                and (integration or not spec.get("integration_only"))
+                and (not integration or spec.get("at_integration") or spec.get("integration_only"))]
+    required_engine = any(docker_image_probe(spec["argv"], docker) for spec in selected)
+    engine_checked = docker and (required_engine or integration or not docker.get("integration_only"))
+    engine_reason = None
+    if engine_checked:
         def engine():
             result = probe([docker.get("executable", "docker"), "--context", docker["context"],
                             "info", "--format", "{{.ID}}"], directory, "docker_info")
             if result.returncode:
-                return "docker_unavailable"
+                return docker_failure(result, "docker_engine")
             actual = result.stdout.strip()
             if not actual or actual != docker["engine_id"] or actual == docker.get("shared_engine_id"):
                 return "docker_engine_mismatch"
             return None
-        observe("docker_engine", engine)
-    for spec in cfg.get("probes", []):
-        if spec.get("repository_only") and state.get("kind") == "product":
-            continue
-        if spec.get("repos") and not names.intersection(spec["repos"]):
-            continue
-        if spec.get("integration_only") and not integration:
-            continue
-        if integration and not (spec.get("at_integration") or spec.get("integration_only")):
-            continue
+        engine_reason = observe("docker_engine", engine, force=required_engine, docker_kind="docker_engine")
+    for spec in selected:
+        direct_image = docker_image_probe(spec["argv"], docker)
+        kind = "docker_image" if direct_image else spec.get("diagnostic")
+        if kind is not None and kind not in ("docker_engine", "docker_image"):
+            raise ValueError("unsupported probe diagnostic")
+
         def execute():
             result = probe(spec["argv"], directory)
-            if result.returncode or ("equals" in spec and result.stdout.strip() != spec["equals"]):
+            if result.returncode:
+                return docker_failure(result, kind) if kind else spec["id"] + "_failed"
+            if "equals" in spec and result.stdout.strip() != spec["equals"]:
                 return spec["id"] + "_failed"
             return None
-        observe(spec["id"], execute)
+
+        deferred = "docker_engine_prerequisite_failed" if direct_image and engine_reason else None
+        observe(spec["id"], execute, deferred=deferred, docker_kind=kind)
     return results

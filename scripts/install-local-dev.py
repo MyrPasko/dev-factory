@@ -128,7 +128,8 @@ def main():
         verify = """import json, sys
 from pathlib import Path
 from devfactory.preflight import asset, checksum
-from devfactory.prepared import PreparedStory
+from devfactory.prepared import PreparedStory, load_prepared, prepared_path
+from devfactory.requirements_sources import declared_assets
 from devfactory.profile import read_profile
 from devfactory.roles import RoleConfigs
 root, issue, expected = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -139,10 +140,11 @@ assets = json.loads(manifest.read_bytes())['files']
 for name, sha in assets.items():
     if checksum(asset(root, name)) != sha:
         raise ValueError('installed profile asset changed: ' + name)
-if 'prepared/' + issue + '.json' not in assets:
-    raise ValueError('prepared story must be declared in the profile manifest')
+path = prepared_path(root, issue)
+snapshot = PreparedStory.model_validate(load_prepared(path, issue)).snapshot(issue)
+declared_assets(snapshot, root, assets, path)
 RoleConfigs(read_profile(root)['role_configs'])
-print(PreparedStory.model_validate_json((root / 'prepared' / (issue + '.json')).read_bytes()).snapshot(issue)['fingerprint'])
+print(snapshot['fingerprint'])
 """
         result = call([python, "-I", "-c", verify, profile, args.issue, manifest_sha], text=True, stdout=subprocess.PIPE)
         deployment = dict(issue=args.issue, release=sha, profile=manifest_sha, fingerprint=result.stdout.strip(),

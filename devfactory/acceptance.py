@@ -36,17 +36,25 @@ SCHEMA = TypeAdapter(StoryReview)
 
 
 def expected(state):
-    return {(clause["criterion"], fact) for clause in state["contract"]["clauses"] for fact in clause["observations"]}
+    deferred = (state.get("verification") or {}).get("deferred", {})
+    return ({(clause["criterion"], fact) for clause in state["contract"]["clauses"] for fact in clause["observations"]}
+            - {(item["criterion"], item["observation"]) for item in deferred.values()})
 
 
 def supported(claim, state):
     scenarios = state["checked"]["evidence"]["scenarios"]
     revisions = state["checked"]["inputs"]["revisions"]
     refs = claim["scenarios"]
+    required = (state.get("verification") or {}).get("required", {})
+    relevant = {name for name, item in required.items()
+                if (item["criterion"], item["observation"]) == (claim["criterion"], claim["fact"])}
     kinds = set()
     if refs and all(ref in scenarios and scenarios[ref]["passed"] for ref in refs):
-        if any(claim["fact"] in scenarios[ref]["facts"] for ref in refs):
+        if any(claim["fact"] in scenarios[ref]["facts"] for ref in refs
+               if ref in relevant or not relevant and ref not in required):
             kinds.add("scenario")
+    if relevant:
+        return "scenario" in kinds
     for field, kind in (("sources", "source"), ("gates", "repository_gate")):
         citations = claim.get(field, [])
         if citations and all(c["sha"] == revisions.get(c["repo"]) for c in citations):
@@ -65,6 +73,12 @@ def current(state):
         raise ValueError("joint evidence does not match the approved contract")
     identity = digest([checked["inputs"]["revisions"], checked["inputs"]["contract"], checked["evidence"]["packages"],
                        checked["evidence"]["images"], checked["evidence"]["environment"]])
+    if state.get("verification"):
+        verification = checked["inputs"].get("verification", {})
+        if (verification.get("digest") != state["verification"]["digest"]
+                or checked["evidence"].get("verification") != verification):
+            raise ValueError("joint evidence does not match the approved verification revision")
+        identity = digest([identity, checked["inputs"]["verification_binding"]])
     old = state.get("story_review", {})
     return { (c["criterion"], c["fact"]): c for c in old.get("claims", [])
              if old.get("identity") == identity and c["decision"] == "proven" and
@@ -105,6 +119,9 @@ def conclude(controller, state, claims):
     accepted = all(c["decision"] == "proven" for c in combined) and {
         (c["criterion"], c["fact"]) for c in combined} == expected(state)
     report = {"identity": identity, "binding": state["checked"]["binding"], "claims": combined, "accepted": accepted}
+    if state.get("verification"):
+        report["verification_revision"] = state["verification"]["revision"]
+        report["deferred"] = state["verification"]["deferred"]
     state["story_review"] = report
     if accepted:
         return "publish", None

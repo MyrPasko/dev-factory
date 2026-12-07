@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from devfactory.cli import build
 from devfactory.fixture import make_fixture
-from devfactory.prepared import authorized_assignments
+from devfactory.prepared import PreparedStory, authorized_assignments
+from devfactory.snapshot import capture
 from devfactory.store import Store
 
 
@@ -162,23 +163,66 @@ class RunEvidenceTests(unittest.TestCase):
             self.assertTrue(any(c["run"] == interrupted + "~product" and c["outcome"] == "OSError"
                                 for c in failed["calls"]))
 
-    def test_pre_checkpoint_failure_exports_calls_and_prevents_run_id_reuse(self):
+    def test_preparation_failure_exports_calls_and_recovers_under_the_same_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture(tmp)
             controller = build(root)
+            self.addCleanup(controller.store.close_thread)
             issue = json.loads((root / "prepared" / "DEMO-1.json").read_text())
-            assignments = authorized_assignments(issue, ["web"])
-            with patch("devfactory.snapshot.capture", side_effect=OSError("interrupted fetch")):
+            assignments = authorized_assignments(issue, controller.profile["repos"])
+            names = [entry["repo"] for entry in assignments]
+
+            def fail_second(directory, config):
+                if directory.name == names[1]:
+                    raise OSError("private fixture error")
+                return capture(directory, config)
+
+            with controller.store.exclusive("lost"), patch("devfactory.snapshot.capture", side_effect=fail_second):
                 with self.assertRaises(OSError):
-                    controller.prepare("lost", "DEMO-1", assignments, product=False, prepared=issue)
+                    controller.prepare("lost", "DEMO-1", assignments, product=True, prepared=issue)
             self.assertIsNone(controller.store.load("lost"))
             evidence = json.loads(cli(root, "evidence", "lost").stdout)
             self.assertFalse(evidence["attempts"])
+            self.assertEqual(evidence["schema"], 2)
+            self.assertEqual(evidence["summary"]["status"], "preparation_failed")
+            self.assertEqual(evidence["summary"]["repository"], names[1])
+            first = evidence["preparations"]["lost"]["members"][names[0]]["sha"]
             self.assertTrue(any(c["name"] == "snapshot" and c["outcome"] == "OSError" for c in evidence["calls"]))
+            self.assertNotIn("private fixture error", json.dumps(evidence))
             self.assertTrue(Path(cli(root, "evidence", "lost", "--save").stdout.strip()).is_file())
-            with self.assertRaisesRegex(ValueError, "new ID"):
-                controller.prepare("lost", "DEMO-1", assignments, product=False, prepared=issue)
-            self.assertEqual(evidence, json.loads(cli(root, "evidence", "lost").stdout))
+            self.assertEqual(cli(root, "wait", "lost", check=False).returncode, 1)
+
+            with patch("devfactory.snapshot.capture", wraps=capture) as retry:
+                final = controller.start("DEMO-1", assignments, product=True, run="lost", prepared=issue)
+            self.assertEqual([call.args[0].name for call in retry.call_args_list], names[1:])
+            self.assertEqual(final["status"], "done")
+            self.assertEqual(final["initial_git"][names[0]], first)
+            after = json.loads(cli(root, "evidence", "lost").stdout)
+            self.assertEqual(after["calls"][:len(evidence["calls"])], evidence["calls"])
+            self.assertEqual(after["preparations"]["lost"]["status"], "complete")
+            self.assertEqual(after["summary"]["status"], "done")
+
+    def test_legacy_journal_only_attempt_has_status_and_checks_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            controller = build(root)
+            self.addCleanup(controller.store.close_thread)
+            issue = json.loads((root / "prepared" / "DEMO-1.json").read_text())
+            assignment = authorized_assignments(issue, ["web"])
+            legacy = "legacy"
+            git = controller.store.root / "git" / legacy / "web"
+            pinned = capture(git, controller.profile["repos"]["web"])
+            with controller._operation({"id": legacy, "repo": "web"}, "git", "snapshot", "pin fixture") as call:
+                call["sha"] = pinned["sha"]
+            status = json.loads(cli(root, "status", legacy).stdout)
+            self.assertEqual((status["status"], status["reason"]), ("interrupted", "legacy_preparation_incomplete"))
+            self.assertFalse(controller.store.evidence(legacy)["attempts"])
+            with self.assertRaisesRegex(ValueError, "lacks launch provenance"):
+                controller.start("DEMO-1", assignment, run=legacy, prepared=issue)
+            fingerprint = PreparedStory.model_validate(issue).snapshot("DEMO-1")["fingerprint"]
+            (root / "launch.json").write_text(json.dumps({"issue": "DEMO-1", "run": legacy, "fingerprint": fingerprint}))
+            recovered = controller.start("DEMO-1", assignment, run=legacy, prepared=issue)
+            self.assertEqual((recovered["status"], recovered["base"]), ("done", pinned["sha"]))
 
     def test_export_reads_a_consistent_sqlite_snapshot_during_a_concurrent_write(self):
         with tempfile.TemporaryDirectory() as tmp:

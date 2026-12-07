@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,10 +17,10 @@ from pydantic import TypeAdapter
 
 from . import preflight
 from .contracts import Identifier
-from .prepared import PreparedStory
+from .prepared import PreparedStory, load_prepared, prepared_path
 from .profile import read_profile
+from .requirements_sources import declared_assets, source_problems
 from .roles import RoleConfigs
-from .store import Store
 
 
 def identifier(value):
@@ -56,8 +57,9 @@ def bound_profile(root, deployment, issue, directory=None):
     for name, expected in files.items():
         if preflight.checksum(preflight.asset(directory, name)) != expected:
             raise ValueError(f"installed profile asset changed: {name}")
-    story = PreparedStory.model_validate_json((directory / "prepared" / (issue + ".json")).read_bytes())
-    snapshot = story.snapshot(issue)
+    path = prepared_path(directory, issue)
+    snapshot = PreparedStory.model_validate(load_prepared(path, issue)).snapshot(issue)
+    declared_assets(snapshot, directory, files, path)
     if snapshot["fingerprint"] != deployment["fingerprint"]:
         raise ValueError("prepared story fingerprint differs from deployment")
     return directory, snapshot
@@ -67,30 +69,45 @@ def doctor(root, deployment, issue, output=None, directory=None):
     directory, story = bound_profile(root, deployment, issue, directory)
     profile = read_profile(directory)
     roles = RoleConfigs(profile["role_configs"])
-    sources, problems, checked_refs = {}, [], {}
+    figma_enabled = profile.get("requirements_sources", {}).get("figma_mcp") is True
+    sources, problems, checked_refs = {}, source_problems(story, figma_enabled=figma_enabled), {}
     for name, config in {**profile["repos"], **profile.get("read_only", {})}.items():
         source = config.get("fetch_remote") or config.get("remote") or config["source"]
         path = Path(source)
         base_ref = "refs/heads/" + config["base"]
+        ref_origin = "local_upstream"
         if not path.is_absolute() or not path.is_dir():
             problems.append({"repo": name, "check": "upstream_refs", "status": "deferred_to_capture"})
             path = Path(config["source"])
-            tracking = "refs/remotes/origin/" + config["base"]
-            if subprocess.run(["git", "-C", str(path), "show-ref", "--verify", "--quiet", tracking]).returncode == 0:
-                base_ref = tracking
-        cmd = ["git", "-C", str(path), "rev-parse", "--verify", base_ref + "^{commit}"]
-        sha = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            ref_origin = "local_source"
+        if not path.is_dir():
+            problems.append({"repo": name, "check": "base", "status": "failed", "reason": "local_source_unavailable",
+                             "ref": base_ref, "origin": ref_origin})
+            continue
+        try:
+            if ref_origin == "local_source":
+                tracking = "refs/remotes/origin/" + config["base"]
+                if preflight.probe(["git", "show-ref", "--verify", "--quiet", tracking],
+                                   path, "doctor_local_tracking_ref").returncode == 0:
+                    base_ref = tracking
+            sha = preflight.probe(["git", "rev-parse", "--verify", base_ref + "^{commit}"], path, "doctor_base_ref")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            problems.append({"repo": name, "check": "base", "status": "failed", "reason": "git_probe_unavailable",
+                             "ref": base_ref, "origin": ref_origin})
+            continue
         if sha.returncode:
-            problems.append({"repo": name, "check": "base", "status": "failed"})
+            problems.append({"repo": name, "check": "base", "status": "failed", "reason": "git_ref_unavailable",
+                             "ref": base_ref, "origin": ref_origin})
         else:
             sources[name] = (path, sha.stdout.strip())
-            checked_refs[name] = {"ref": base_ref, "sha": sha.stdout.strip()}
+            checked_refs[name] = {"ref": base_ref, "sha": sha.stdout.strip(), "origin": ref_origin}
     for scope, role in roles.configs:
         try:
             selected = sources if scope == "product" else {r: s for r, s in sources.items() if r in profile["repos"]}
             roles.context(scope, role, selected)
         except ValueError as exc:
-            problems.append({"role": role, "scope": scope, "check": str(exc), "status": "failed"})
+            problems.append({"role": role, "scope": scope, "check": "role_documents", "status": "failed",
+                             "reason": "role_source_unavailable", "detail": str(exc)})
     delivery = profile.get("delivery", {}).get("kind", "local")
     if delivery == "github":
         # GitHub's actual dry-run permission probe uses a captured private git directory.
@@ -101,11 +118,19 @@ def doctor(root, deployment, issue, output=None, directory=None):
     state = {"kind": "product", "assignments": [{"repo": repo} for repo in profile["repos"]]}
     start = preflight.check(controller, state)
     joint = preflight.check(controller, state, integration=True)
-    scoped = [p for p in profile.get("preflight", {}).get("probes", []) if p.get("repository_only")]
-    diagnostics = SimpleNamespace(profile={"preflight": {"probes": scoped}}, store=controller.store,
+    config = profile.get("preflight", {})
+    scoped = [p for p in config.get("probes", []) if p.get("repository_only")]
+    checks = {"probes": scoped}
+    if config.get("docker"):
+        checks["docker"] = config["docker"]
+    diagnostics = SimpleNamespace(profile={"preflight": checks}, store=controller.store,
                                   _operation=controller._operation)
-    assignments = {name: preflight.check(diagnostics, {"kind": "repository", "assignments": [{"repo": name}]})
-                   for name in profile["repos"] if any(not p.get("repos") or name in p["repos"] for p in scoped)}
+    assignments = {}
+    for name in profile["repos"]:
+        applicable = {p["id"] for p in scoped if not p.get("repos") or name in p["repos"]}
+        if applicable:
+            assignments[name] = preflight.check(diagnostics, {"kind": "repository", "assignments": [{"repo": name}]},
+                                                only=applicable)
     ready = not any(p["status"] == "failed" for p in problems) and all(p["passed"] for p in start)
     report = dict(issue=issue, release=deployment["release"], profile=deployment["profile"],
                   prepared_revision=story["revision"], fingerprint=story["fingerprint"],
@@ -122,11 +147,91 @@ def doctor(root, deployment, issue, output=None, directory=None):
 
 
 def operator_event(directory, action, run, outcome, **fields):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     log = directory / "operator.jsonl"
-    event = dict(time_ns=time.time_ns(), action=action, run=run, outcome=outcome, **fields)
+    event = dict(schema_version=2, time_ns=time.time_ns(), action=action, run=run, outcome=outcome, **fields)
     with log.open("a", encoding="utf-8") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         stream.write(json.dumps(event) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def session_id(value):
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def last_requests(directory):
+    groups = {"start": "execution", "resume": "execution", "wait": "monitor", "attach": "monitor"}
+    try:
+        with (directory / "operator.jsonl").open(encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            latest, requests = {}, {}
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                    group = groups.get(row.get("action"))
+                    request = row.get("request_id")
+                    if group and request and session_id(request) == request:
+                        if request not in requests:
+                            latest[group] = request
+                        requests[request] = row
+                except (ValueError, AttributeError):
+                    continue
+    except FileNotFoundError:
+        return {}
+    for group, request in latest.items():
+        row = requests[request]
+        outcome = row["outcome"]
+        if outcome == "requested":
+            # The request lock describes the observer, independently of the driver lock.
+            try:
+                with (directory / "requests" / row["request_id"]).open("rb") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        outcome = "in_flight"
+                    else:
+                        outcome = "observation_lost"
+            except FileNotFoundError:
+                outcome = "observation_lost"
+        latest[group] = {key: row.get(key) for key in ("action", "request_id", "operator_session", "acting_session",
+                                                       "background_id", "code", "workflow_status")}
+        latest[group]["outcome"] = outcome
+    return latest
+
+
+@contextmanager
+def observe_request(directory, action, run, identity):
+    lock_dir = directory / "requests"
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = lock_dir / identity["request_id"]
+    result = {}
+    finished = False
+    try:
+        with path.open("xb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            operator_event(directory, action, run, "requested", **identity)
+            try:
+                yield result
+            except KeyboardInterrupt:
+                operator_event(directory, action, run, "interrupted", code=130, **identity)
+                finished = True
+                raise
+            except (ValueError, OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
+                outcome = "rejected" if isinstance(exc, (ValueError, KeyError)) else "error"
+                operator_event(directory, action, run, outcome, code=1, error=type(exc).__name__, **identity)
+                finished = True
+                raise
+            else:
+                operator_event(directory, action, run, "returned", **result, **identity)
+                finished = True
+    finally:
+        if finished:
+            path.unlink(missing_ok=True)
 
 
 def provision_attempt(root, deployment, issue, run):
@@ -149,103 +254,154 @@ def provision_attempt(root, deployment, issue, run):
     return target, meta
 
 
-def controller(directory, *arguments):
-    return subprocess.run([sys.executable, "-I", "-m", "devfactory.cli", str(directory), *arguments]).returncode
+def controller(directory, *arguments, response, identity):
+    command = arguments[0]
+    state_command = command in ("start", "resume", "status", "wait")
+    result = subprocess.run([sys.executable, "-I", "-m", "devfactory.cli", str(directory), *arguments],
+                            stdout=subprocess.PIPE if state_command else None, text=True)
+    if state_command and result.stdout:
+        try:
+            state = json.loads(result.stdout)
+        except ValueError:
+            print(result.stdout, end="")
+        else:
+            status = state.get("status")
+            if isinstance(status, str) and re.fullmatch(r"[a-z_]{1,48}", status):
+                response["workflow_status"] = status
+            if command == "status":
+                state["operator"] = {**last_requests(directory), "operator_session": identity["operator_session"]}
+            print(json.dumps(state, indent=2))
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+class OperatorParser(argparse.ArgumentParser):
+    def error(self, message):
+        words = getattr(self, "operator_arguments", [])
+        if len(words) >= 3 and words[1] in COMMANDS and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", words[2]):
+            root, issue = Path(words[0]).resolve(), words[2]
+            run = words[3] if len(words) >= 4 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", words[3]) else None
+            target = root / "attempts" / issue / run if run else None
+            directory = target if target and (target / "launch.json").is_file() else root / "diagnostics" / issue
+            operator_event(directory, words[1], run, "rejected", code=2, reason="invalid_arguments",
+                           issue=issue, request_id=str(uuid.uuid4()))
+        super().error(message)
+
+
+COMMANDS = ("doctor", "session", "reopen", "start", "resume", "wait", "status", "attach", "evidence")
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Use a versioned driver from a Local Dev Claude Code session")
+    raw = sys.argv[1:] if argv is None else argv
+    parser = OperatorParser(description="Use a versioned driver from a Local Dev Claude Code session")
+    parser.operator_arguments = raw
     parser.add_argument("root", type=Path, help=argparse.SUPPRESS)
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("doctor", "session", "reopen", "start", "resume", "wait", "status", "attach", "evidence"):
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=OperatorParser)
+    for name in COMMANDS:
         command = commands.add_parser(name)
+        command.operator_arguments = raw
         command.add_argument("issue", type=identifier)
-        if name == "doctor":
-            command.add_argument("run", type=identifier, nargs="?")
-        else:
-            command.add_argument("run", type=identifier)
+        command.add_argument("run", nargs="?" if name == "doctor" else None, type=identifier)
+        command.add_argument("--operator-session", help="UUID of the invoking Claude session when explicitly known")
+        command.add_argument("--background-id", type=identifier, help="background job ID when known by the operator")
         if name == "resume":
             command.add_argument("--prepared", type=Path)
+        if name == "status":
+            command.add_argument("--detail", action="store_true")
         if name == "attach":
             command.add_argument("--follow", action="store_true")
+            command.add_argument("--calls", action="store_true")
+            command.add_argument("--after-call", type=int)
         if name == "evidence":
             command.add_argument("--save", action="store_true")
-    args = parser.parse_args(argv)
     os.umask(0o077)
-    root, issue, command = args.root.resolve(), args.issue, args.command
-    if command == "doctor" and not args.run:
-        deployment = json.loads((root / "deployments" / (issue + ".json")).read_text())
-        return doctor(root, deployment, issue, root / "diagnostics" / issue / (str(time.time_ns()) + ".json"))
-    run = args.run
-    with attempt_lock(root, issue, run):
-        target = root / "attempts" / issue / run
-        if (target / "launch.json").exists():
-            meta = json.loads((target / "launch.json").read_text())
-        elif command in ("start", "session", "doctor"):
-            deployment = json.loads((root / "deployments" / (issue + ".json")).read_text())
-            target, meta = provision_attempt(root, deployment, issue, run)
-        else:
-            raise ValueError(f"unknown attempt {issue}/{run}")
-        if meta["issue"] != issue or meta["run"] != run:
-            raise ValueError("attempt identity mismatch")
-        # A concurrent deploy can change the default between the bootstrap and this lock.
-        interpreter = root / "releases" / meta["release"] / "venv" / "bin" / "python"
-        if Path(sys.prefix).resolve() != interpreter.parents[1].resolve():
-            os.execv(str(interpreter), [str(interpreter), "-I", "-m", "devfactory.operator", *sys.argv[1:]])
-        if command == "doctor":
-            operator_event(target, command, run, "requested")
-            code = doctor(root, meta, issue, target / "diagnostics" / (str(time.time_ns()) + ".json"), target)
-            operator_event(target, command, run, "returned", code=code)
+    args = parser.parse_args(raw)
+    root, issue, command, run = args.root.resolve(), args.issue, args.command, args.run
+    identity = {"request_id": str(uuid.uuid4()), "issue": issue, "operator_session": None,
+                "acting_session": session_id(args.operator_session or os.environ.get("CLAUDE_CODE_SESSION_ID")),
+                "background_id": args.background_id}
+    directory = root / "diagnostics" / issue
+    deployment_path = root / "deployments" / (issue + ".json")
+    if run is None:
+        with observe_request(directory, command, run, identity) as response:
+            if args.operator_session and not identity["acting_session"]:
+                raise ValueError("invalid operator session UUID")
+            meta = json.loads(deployment_path.read_text())
+            code = doctor(root, meta, issue, directory / (str(time.time_ns()) + ".json"))
+            response["code"] = code
             return code
-        if command in ("session", "reopen"):
-            if command == "reopen" and not meta.get("operator_session"):
-                raise ValueError("no Claude operator session has been associated with this attempt")
-            if not meta.get("operator_session"):
-                meta["operator_session"] = str(uuid.uuid4())
-                record(target / "launch.json", meta)
-            option = "--resume" if command == "reopen" else "--session-id"
-            arguments = ["claude", option, meta["operator_session"], "--name", f"DevFactory {issue} {run}"]
-            operator_event(target, command, run, "requested", session_id=meta["operator_session"])
-            print(" ".join(arguments), flush=True)
-            os.chdir(meta.get("session_directory", root.parent.parent))
-            os.execvp("claude", arguments)
-        if command == "start":
-            bound_profile(root, meta, issue, target)
-            db = target / "state" / "runs.sqlite"
-            if db.is_file():
-                store = Store(db.parent, read_only=True)
-                try:
-                    if store.load(run):
-                        return controller(target, "status", run)
-                    if store.has_calls(run):
-                        raise ValueError("preparation stopped with evidence; inspect this ID and choose a new ID to restart")
-                finally:
-                    store.close_thread()
-            operator_event(target, command, run, "requested")
-            try:
-                code = controller(target, "start", issue, "--product", "--id", run)
-            except OSError as exc:
-                operator_event(target, command, run, "error", error=type(exc).__name__)
-                raise
-            operator_event(target, command, run, "returned", code=code)
-            return code
-    arguments = [command, run]
-    if command == "resume" and args.prepared:
-        arguments += ["--prepared", str(args.prepared.resolve())]
-    if command == "evidence" and args.save:
-        arguments.append("--save")
-    if command == "attach" and args.follow:
-        arguments.append("--follow")
-    if command == "resume":
-        bound_profile(root, meta, issue, target)
-    operator_event(target, command, run, "requested")
     try:
-        code = controller(target, *arguments)
-    except OSError as exc:
-        operator_event(target, command, run, "error", error=type(exc).__name__)
+        with attempt_lock(root, issue, run):
+            target = root / "attempts" / issue / run
+            launch = target / "launch.json"
+            if launch.is_file():
+                directory = target
+                meta = json.loads(launch.read_text())
+            elif command in ("start", "session", "doctor"):
+                target, meta = provision_attempt(root, json.loads(deployment_path.read_text()), issue, run)
+                directory = target
+            else:
+                raise ValueError(f"unknown attempt {issue}/{run}")
+            if meta["issue"] != issue or meta["run"] != run:
+                raise ValueError("attempt identity mismatch")
+            if args.operator_session and not identity["acting_session"]:
+                raise ValueError("invalid operator session UUID")
+            # A concurrent deployment can change the default between the bootstrap and this lock.
+            interpreter = root / "releases" / meta["release"] / "venv" / "bin" / "python"
+            if Path(sys.prefix).resolve() != interpreter.parents[1].resolve():
+                os.execv(str(interpreter), [str(interpreter), "-I", "-m", "devfactory.operator", *raw])
+            pinned = session_id(meta.get("operator_session"))
+            if not pinned and command in ("session", "start", "resume"):
+                pinned = str(uuid.uuid4()) if command == "session" else identity["acting_session"]
+                if pinned:
+                    meta["operator_session"] = pinned
+                    record(launch, meta)
+            identity["operator_session"] = pinned
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        operator_event(directory, command, run, "rejected", code=1, error=type(exc).__name__, **identity)
         raise
-    operator_event(target, command, run, "returned", code=code)
-    return code
+    try:
+        with observe_request(directory, command, run, identity) as response:
+            if command == "doctor":
+                code = doctor(root, meta, issue, target / "diagnostics" / (str(time.time_ns()) + ".json"), target)
+            elif command in ("session", "reopen"):
+                if not identity["operator_session"]:
+                    raise ValueError("no Claude operator session has been associated with this attempt")
+                option = "--resume" if command == "reopen" else "--session-id"
+                arguments = ["claude", option, identity["operator_session"], "--name", f"DevFactory {issue} {run}"]
+                os.chdir(meta.get("session_directory", root.parent.parent))
+                # exec transfers control and the request lock is closed by the kernel on success.
+                operator_event(directory, command, run, "handed_off", **identity)
+                (directory / "requests" / identity["request_id"]).unlink()
+                os.execvp("claude", arguments)
+            elif command in ("status", "wait") and not (target / "state" / "runs.sqlite").is_file():
+                progress = last_requests(target)
+                reason = "preparation_not_acknowledged" if progress.get("execution") else "start_required"
+                progress["operator_session"] = identity["operator_session"]
+                launch_progress = {"schema": 1, "id": run, "status": "unstarted", "reason": reason,
+                                   "stage": "preparation", "scope": "product", "active": False, "next_action": "start",
+                                   "provenance": {"launch": "launch.json"}, "exit_code": None}
+                snapshot = {"id": run, "status": "unstarted", "reason": reason,
+                            "prepared_revision": meta["prepared_revision"], "operator": progress,
+                            "progress": launch_progress}
+                print(json.dumps(snapshot, indent=2))
+                code = 0 if command == "status" else 2
+                response["workflow_status"] = "unstarted"
+            else:
+                if command in ("start", "resume"):
+                    bound_profile(root, meta, issue, target)
+                arguments = ["start", issue, "--product", "--id", run] if command == "start" else [command, run]
+                if command == "resume" and args.prepared:
+                    arguments += ["--prepared", str(args.prepared.resolve())]
+                for option in ("save", "follow", "detail", "calls"):
+                    if getattr(args, option, False):
+                        arguments.append("--" + option)
+                if getattr(args, "after_call", None) is not None:
+                    arguments += ["--after-call", str(args.after_call)]
+                code = controller(target, *arguments, response=response, identity=identity)
+            response["code"] = code
+            return code
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

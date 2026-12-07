@@ -7,13 +7,25 @@ from pathlib import Path
 
 from devfactory.budget import BudgetStop, Ledger
 from devfactory.cli import build
-from devfactory.compare import compare_results, demo, metrics, run_pair
+from devfactory.compare import compare_prepared_context, compare_results, demo, metrics, run_pair
 from devfactory.journal import COUNTERS, record_usage
 from devfactory.preflight import checksum
 from test_delivery import hosted_fixture
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_synthetic_prepared_context_pair_has_the_same_plan_and_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = compare_prepared_context(tmp)
+            self.assertTrue(report["comparable"], report)
+            self.assertEqual(report["mode"], "synthetic")
+            self.assertTrue(all(saved > 0 for saved in report["story_bytes_saved"].values()))
+            for arm in report["arms"].values():
+                self.assertEqual(set(arm["roles"]), {"planner", "plan_evaluator"})
+                self.assertEqual(arm["telemetry"]["claude_invocations"], 0)
+                self.assertEqual(arm["telemetry"]["missing_metrics"]["input_tokens"], 2)
+                self.assertIsNone(arm["telemetry"]["totals"]["total_cost_usd"])
+
     def test_clean_profile_contract_revision_monitor_loss_and_partial_delivery(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = hosted_fixture(Path(tmp)/"source")

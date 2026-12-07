@@ -20,7 +20,7 @@ from .budget import BudgetStop, Ledger
 from .cli import build
 from .contracts import Delete, Edit, Identifier, Model, digest
 from .fixture import ScriptedWorker, make_fixture
-from .journal import COUNTERS
+from .journal import COUNTERS, summarize_usage
 from .measure import measure
 from .preflight import install
 from .prepared import PreparedStory, authorized_assignments
@@ -334,6 +334,66 @@ def run_pair(spec, output):
     save(output, report)
     return report
 
+def compare_prepared_context(directory):
+    """Measure two representations of one prepared story using the scripted product workflow."""
+    directory = make_fixture(directory)
+    profile_file = directory / "profile.json"
+    save(profile_file, {**read(profile_file), "delivery": {"kind": "review"}})
+    prepared = read(directory / "prepared" / "DEMO-1.json")
+    background = "The synthetic list preserves the order returned by the service."
+    prepared["description"] = "\n\n".join([prepared["description"], *([background] * 6)])
+    issue = PreparedStory.model_validate(prepared).snapshot(prepared["key"])
+    controller = build(directory)
+    worker = controller.worker
+    arms = {}
+
+    class ContextArm:
+        def __init__(self, compact):
+            self.compact = compact
+            self.roles = {}
+
+        def run(self, role, request, checkout):
+            if request["scope"] == "product" and role in ("planner", "plan_evaluator"):
+                story = request["issue"]
+                if self.compact:
+                    sections = story["description"].split("\n\n")
+                    story = {**story, "description": "\n\n".join(dict.fromkeys(sections))}
+                self.roles[role] = {
+                    "story_bytes": len(json.dumps(story).encode()),
+                    "model": request["model"], "effort": request["effort"],
+                    "story_fingerprint": story["fingerprint"],
+                    "revisions": {name: source["sha"] for name, source in request["sources"].items()},
+                }
+                request = {**request, "issue": story}
+            return worker.run(role, request, checkout)
+
+    try:
+        assignments = read(directory / "assignments.json")
+        for variant in ("full", "compact"):
+            controller.worker = arm = ContextArm(compact=variant == "compact")
+            run = "context-" + variant
+            state = controller.start(issue["key"], assignments, run=run, prepared=prepared, product=True)
+            calls = controller.store.calls(run)
+            plan_calls = [row for row in calls if row["attempt"] == run and row["name"] in arm.roles]
+            arms[variant] = {"status": state["status"], "plan": (state.get("contract") or {}).get("revision"),
+                             "roles": arm.roles, "telemetry": summarize_usage(plan_calls)}
+    finally:
+        controller.store.close_thread()
+
+    full, compact = arms["full"], arms["compact"]
+    roles = {"planner", "plan_evaluator"}
+    bindings = ("model", "effort", "story_fingerprint", "revisions")
+    comparable = (
+        full["status"] == compact["status"] == "done" and full["plan"] == compact["plan"] is not None
+        and set(full["roles"]) == set(compact["roles"]) == roles
+        and all(full["roles"][role][key] == compact["roles"][role][key] for role in roles for key in bindings)
+    )
+    savings = {role: full["roles"][role]["story_bytes"] - compact["roles"][role]["story_bytes"]
+               for role in sorted(roles)} if comparable else {}
+    return {"mode": "synthetic", "story": issue["key"], "revision": issue["revision"],
+            "comparable": comparable, "story_bytes_saved": savings, "arms": arms}
+
+
 def demo(directory):
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -359,9 +419,15 @@ def main():
     parser = argparse.ArgumentParser(description="Run two independent, bounded solutions and a common acceptance oracle")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--demo", type=Path)
+    group.add_argument("--context-demo", type=Path, help="compare two prepared context representations offline")
     group.add_argument("--spec", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.context_demo:
+        report = compare_prepared_context(args.context_demo)
+        save(args.output, report)
+        print(json.dumps({"comparable": report["comparable"], "story_bytes_saved": report["story_bytes_saved"]}))
+        return 0 if report["comparable"] and all(value > 0 for value in report["story_bytes_saved"].values()) else 2
     spec = demo(args.demo) if args.demo else read(args.spec)
     if args.spec:
         for key in ("profile", "oracle"):

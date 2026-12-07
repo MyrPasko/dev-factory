@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -46,6 +47,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS effects(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
             CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY, run TEXT, body TEXT);
             CREATE INDEX IF NOT EXISTS calls_run ON calls(run,id);
+            CREATE TABLE IF NOT EXISTS call_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, call_id INTEGER UNIQUE);
+            CREATE TRIGGER IF NOT EXISTS call_insert AFTER INSERT ON calls BEGIN
+                INSERT INTO call_revisions(call_id) VALUES(new.id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS call_update AFTER UPDATE OF body ON calls BEGIN
+                INSERT OR REPLACE INTO call_revisions(call_id) VALUES(new.id);
+            END;
             CREATE TABLE IF NOT EXISTS events(run TEXT, repo TEXT, sha TEXT, step TEXT,
                                               outcome TEXT, attempt INTEGER, version TEXT, evidence TEXT);
         """)
@@ -80,6 +88,9 @@ class Store:
             return False
         except BlockingIOError:
             return True
+
+    def _has_table(self, table):
+        return self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
     def _journal_roots(self, run):
         if "~" in run:
@@ -125,6 +136,17 @@ class Store:
         fields = ("cursor", "run", "step", "outcome", "sha")
         return [{key: event[key] for key in fields} for event in self._events(self._journal_roots(run), after)]
 
+    def revised_calls(self, run, after):
+        if not self._has_table("call_revisions"):
+            return []
+        roots = self._journal_roots(run)
+        slots = ",".join("?" for _ in roots)
+        rows = self.db.execute(
+            f"SELECT seq,id,body FROM call_revisions JOIN calls ON calls.id=call_id "
+            f"WHERE seq>? AND run IN ({slots}) ORDER BY seq", (after, *roots))
+        return [{"call_cursor": seq, "call": {**json.loads(body), "id": identity}}
+                for seq, identity, body in rows]
+
     def load(self, run):
         row = self.db.execute("SELECT body FROM runs WHERE id=?", (run,)).fetchone()
         return json.loads(row[0]) if row else None
@@ -143,6 +165,31 @@ class Store:
     def get_effect(self, kind, identity):
         row = self.db.execute("SELECT body FROM effects WHERE kind=? AND id=?", (kind, identity)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def preparation(self, run):
+        return self.get_effect("preparation", run) if self._has_table("effects") else None
+
+    def save_preparation(self, preparation):
+        preparation["updated_ns"] = time.time_ns()
+        self.effect("preparation", preparation["state"]["id"], preparation, replace=True)
+
+    def fail_preparation(self, preparation, reason, kind, *, process_exit=None):
+        preparation["state"].update(status="preparation_failed", reason=reason)
+        preparation["failure"] = {"kind": kind}
+        if process_exit is not None:
+            preparation["failure"]["process_exit"] = process_exit
+        self.save_preparation(preparation)
+
+    def promote_preparation(self, preparation, state):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.save_preparation(preparation)
+            self.save(state)
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        else:
+            self.db.execute("COMMIT")
 
     def event(self, state, step, outcome, evidence=""):
         self.db.execute(
@@ -171,6 +218,81 @@ class Store:
     def has_calls(self, run):
         return self.db.execute("SELECT 1 FROM calls WHERE run=? LIMIT 1", (run,)).fetchone() is not None
 
+    def provenance(self, run):
+        root, separator, repo = run.partition("~repo~")
+        validate_journal_root(root)
+        if separator:
+            TypeAdapter(Identifier).validate_python(repo)
+        attempt = self.root.parent
+        logs = self.root / "logs" / root
+        locations = {"launch": attempt / "launch.json", "doctor": attempt / "diagnostics",
+                     "operator": attempt / "operator.jsonl", "driver": logs / "driver.log"}
+        return {"database": str(self.file.relative_to(attempt)),
+                "export": str((logs / "evidence.json").relative_to(attempt)),
+                **{name: str(path.relative_to(attempt)) for name, path in locations.items()
+                   if path.exists() and not path.is_symlink()}}
+
+    @staticmethod
+    def preparation_summary(preparation):
+        if preparation is None:
+            return None
+        state = preparation["state"]
+        fields = ("schema", "requested_ns", "acknowledged_ns", "updated_ns", "finished_ns", "repo", "repositories",
+                  "failure", "versions", "launch_release", "launch_profile")
+        return {**{key: preparation[key] for key in fields if key in preparation},
+                "status": "complete" if preparation.get("finished_ns") else state["status"],
+                "key": state["key"], "version": state["version"],
+                "revision": state.get("prepared_revision"), "fingerprint": state["issue"]["fingerprint"],
+                "members": {name: {key: member[key] for key in ("sha", "access", "captured_ns") if key in member}
+                            for name, member in preparation["members"].items()}}
+
+    def progress(self, run, *, owned, calls=None, state=None, preparation=None):
+        if preparation is None:
+            preparation = self.preparation(run)
+        if calls is None:
+            calls = self.calls(run) if self._has_table("calls") else []
+        if state is None:
+            state = self.load(run)
+        no_workflow = state is None
+        if no_workflow:
+            if preparation:
+                state = preparation["state"]
+            elif calls:
+                state = dict(id=run, status="interrupted", reason="legacy_preparation_incomplete")
+            else:
+                raise ValueError(f"unknown run {run}")
+        from .journal import latest_activity
+        activity = latest_activity(calls)
+        status, reason = state["status"], state.get("reason")
+        phase = "preparation" if no_workflow else "workflow"
+        terminal = status in ("done", "ready", "frozen")
+        if terminal:
+            phase = "terminal"
+        if not owned and status in ("running", "preparing"):
+            status, reason = "interrupted", "controller_exited"
+        if terminal:
+            next_action, exit_code = "inspect_evidence", 0
+        elif status == "paused":
+            next_action, exit_code = ("supply_prepared" if state.get("blocked") else "resume"), 2
+        elif status in ("interrupted", "preparation_failed"):
+            recovery = {"legacy_preparation_incomplete": "start", "reftable_unreadable": "use_compatible_git",
+                        "snapshot_integrity_failed": "restore_snapshot",
+                        "preparation_version_changed": "restore_original_release_or_profile"}
+            next_action, exit_code = recovery.get(reason, "resume"), 1
+        else:
+            next_action, exit_code = "wait", None
+        progress = dict(schema=1, id=run, stage=phase, active=owned, status=status, reason=reason,
+                        scope=state.get("kind"), next_step=state.get("next"), next_action=next_action,
+                        exit_code=exit_code, blocker=(state.get("blocked") or {}).get("id"),
+                        repository=((preparation or {}).get("repo") if no_workflow else None)
+                        or (activity or {}).get("repo") or state.get("repo"),
+                        role=(activity or {}).get("role"),
+                        last_activity=activity, provenance=self.provenance(run))
+        summary = self.preparation_summary(preparation)
+        if summary:
+            progress["preparation"] = summary
+        return {**state, "status": status, "reason": reason, "progress": progress}
+
     def evidence(self, run):
         """Read the root, repository attempts, calls and workflow events at one SQLite snapshot."""
         validate_journal_root(run)
@@ -186,11 +308,21 @@ class Store:
             attempts = []
             for (body,) in states:
                 state = json.loads(body)
-                attempts.append({key: state[key] for key in fields if key in state})
+                entry = {key: state[key] for key in fields if key in state}
+                if verification := state.get("verification"):
+                    entry.update(verification_revision=verification["revision"],
+                                 deferred_scenarios=sorted(verification["deferred"]))
+                attempts.append(entry)
             events = self._events(roots)
-            if not (attempts or calls or events):
+            preparations = {root: summary for root in roots
+                            if (summary := self.preparation_summary(self.preparation(root))) is not None}
+            if not (attempts or calls or events or preparations):
                 raise ValueError(f"unknown run {run}")
-            return dict(schema=1, run=run, attempts=attempts, calls=calls, events=events)
+            from .journal import summarize_usage
+            observation = self.progress(run, owned=self.active(run), calls=calls)["progress"]
+            return dict(schema=2, run=run, attempts=attempts, calls=calls, events=events,
+                        preparations=preparations, summary=observation,
+                        usage=summarize_usage(calls, preparation=preparations.get(run)))
         finally:
             db.execute("RELEASE evidence_snapshot")
 

@@ -53,20 +53,19 @@ def resume_owned(controller, run, owner):
     return controller._resume(controller.status(run))
 
 
-def monitor(store, run, after, *, follow, events):
+def monitor(store, run, after, *, follow, events, calls=False, after_call=0):
     while True:
         owned = store.active(run)
-        state = store.load(run)
-        if state is None:
-            raise ValueError("unknown run")
         if events:
             for event in store.stream(run, after):
                 after = event["cursor"]
                 print(json.dumps(event), flush=True)
-        if not owned and state["status"] == "running":
-            state = {**state, "status": "interrupted", "reason": "controller_exited"}
+        if calls:
+            for revision in store.revised_calls(run, after_call):
+                after_call = revision["call_cursor"]
+                print(json.dumps(revision), flush=True)
         if not follow or not owned:
-            return state
+            return store.progress(run, owned=owned)
         time.sleep(0.15)
 
 
@@ -79,10 +78,11 @@ def main():
             from .cli import build
             state = resume_owned(build(Path(directory)), run, owner)
         except Exception as exc:
-            lifecycle(log, "controller_failed", run, pid=pid, error=type(exc).__name__)
+            lifecycle(log, "controller_failed", run, pid=pid, error=type(exc).__name__, code=1)
             return 1
-        lifecycle(log, "controller_finished", run, pid=pid, status=state["status"])
-    return 0
+        code = 0 if state["status"] in ("done", "ready", "frozen") else 2
+        lifecycle(log, "controller_finished", run, pid=pid, status=state["status"], code=code)
+    return code
 
 
 if __name__ == "__main__":

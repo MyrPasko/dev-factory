@@ -71,7 +71,13 @@ class FixtureJira:
         self.store.effect("comment", f"{key}/{identity}", question)
 
 
-def git(path, *args):
+class GitCommandError(RuntimeError):
+    def __init__(self, command, returncode):
+        super().__init__(f"git {command} failed ({returncode})")
+        self.returncode = returncode
+
+
+def git(path, *args, stdin=None, strip=True):
     # Git options, ref names, paths and remote URLs may contain private data.
     verbs = {"add", "cat-file", "check-ref-format", "checkout", "clean", "clone", "commit", "diff",
              "fetch", "for-each-ref", "init", "ls-files", "ls-remote", "ls-tree", "merge-base", "push",
@@ -80,12 +86,14 @@ def git(path, *args):
     proc = run_process("git", verb,
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(path), *map(str, args)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        stdin=stdin,
         timeout=90,
     )
     if proc.returncode:
-        raise RuntimeError(f"git {args[0]} failed ({proc.returncode})")
-    return proc.stdout.strip()
+        raise GitCommandError(verb, proc.returncode)
+    return proc.stdout.strip() if strip else proc.stdout
 
 
 def ref(path, branch):

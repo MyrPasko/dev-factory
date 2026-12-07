@@ -12,6 +12,7 @@ active = ContextVar("devfactory_call", default=None)
 _store = ContextVar("devfactory_call_store", default=None)
 usage_listener = ContextVar("devfactory_usage_listener", default=None)
 COUNTERS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+USAGE_METRICS = (*COUNTERS, "num_turns", "wall_ns", "duration_api_ms", "tool_calls", "total_cost_usd")
 CLAUDE_MODEL = re.compile(r"(?:(?:us|eu|apac|global)\.)?(?:anthropic\.)?claude-[A-Za-z0-9_.:-]{1,95}(?:\[[0-9]+[km]\])?")
 
 
@@ -44,6 +45,7 @@ def record_usage(envelope, *, call=None, notify=True):
 
 
 def insert(store, data):
+    data["updated_ns"] = data["started_ns"]
     data["id"] = store.db.execute("INSERT INTO calls(run, body) VALUES(?,?)",
                                   (data["run"], json.dumps(data))).lastrowid
     return data
@@ -52,7 +54,80 @@ def insert(store, data):
 def persist(call):
     store = _store.get()
     if store is not None and call and "id" in call:
+        call["updated_ns"] = time.time_ns()
         store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(call), call["id"]))
+
+
+def activity_time(row):
+    # Older journals have no update timestamp or explicit end receipt.
+    return max(row.get("updated_ns", 0), row.get("recovered_ns", 0),
+               row.get("started_ns", 0) + row.get("duration_ns", 0))
+
+
+def ancestors(by_id, row):
+    parent = row.get("parent")
+    while parent in by_id and parent < row["id"]:
+        row = by_id[parent]
+        yield row
+        parent = row.get("parent")
+
+
+def latest_activity(calls):
+    row = max(calls, key=lambda item: (activity_time(item), item["id"]), default=None)
+    if row is None:
+        return None
+    leader = row if row["kind"] == "worker" else next(
+        (parent for parent in ancestors({item["id"]: item for item in calls}, row) if parent["kind"] == "worker"), None)
+    return {"call_id": row["id"], "time_ns": activity_time(row), "role": leader["name"] if leader else None, **{
+        key: row.get(key) for key in ("attempt", "repo", "kind", "name", "outcome")}}
+
+
+def summarize_usage(calls, *, preparation=None):
+    """Use each CLI invocation once, with a fallback for older or custom workers."""
+    by_id = {row["id"]: row for row in calls}
+    processes = {row["id"]: row for row in calls if row["kind"] == "process" and row["name"] == "claude"}
+    mirrored = {row.get("parent") for row in processes.values()}
+    workers = [row for row in calls if row["kind"] == "worker" and row["id"] not in mirrored]
+    tool_counts = dict.fromkeys(processes, 0)
+    for row in calls:
+        if row["kind"] != "tool" or row["reason"] != "cli_tool_use":
+            continue
+        process_id = next((parent["id"] for parent in ancestors(by_id, row) if parent["id"] in tool_counts), None)
+        if process_id is not None:
+            tool_counts[process_id] += 1
+
+    subtotals = dict.fromkeys(USAGE_METRICS)
+    missing = dict.fromkeys(USAGE_METRICS, 0)
+    for row in [*processes.values(), *workers]:
+        metrics = {**row.get("usage", {}), "wall_ns": row.get("duration_ns"), **{
+            key: row.get(key) for key in ("num_turns", "duration_api_ms", "total_cost_usd")}}
+        tools = tool_counts.get(row["id"])
+        tools_complete = (row.get("tool_coverage") == "cli_stream" and row.get("result_observed")
+                          and not row.get("tool_results_without_start"))
+        metrics["tool_calls"] = tools if tools_complete or tools else None
+        for key in USAGE_METRICS:
+            value = metrics.get(key)
+            if value is not None:
+                previous = subtotals[key]
+                subtotals[key] = value if previous is None else previous + value
+            if value is None or (key == "tool_calls" and not tools_complete):
+                missing[key] += 1
+
+    timing = preparation or {}
+    requested, acknowledged = timing.get("requested_ns"), timing.get("acknowledged_ns")
+    snapshots = [{key: row.get(key) for key in ("id", "attempt", "repo", "outcome", "started_ns", "duration_ns")}
+                 for row in calls if row["kind"] == "git" and row["name"] == "snapshot"]
+    captured = {repo: member.get("captured_ns") for repo, member in timing.get("members", {}).items()}
+    return {
+        "invocations": len(processes) + len(workers), "claude_invocations": len(processes),
+        "worker_only_invocations": len(workers),
+        "totals": {key: None if missing[key] else value for key, value in subtotals.items()},
+        "reported_subtotals": subtotals,
+        "missing_metrics": {key: count for key, count in missing.items() if count},
+        "preparation": {"acknowledgement_ns": (max(0, acknowledged - requested)
+                                               if requested is not None and acknowledged is not None else None),
+                        "snapshots": snapshots, "captured_ns": captured},
+    }
 
 
 def child_record(kind, name, reason, *, parent_call=None, **fields):
@@ -105,7 +180,8 @@ def interrupted_calls(store, run):
     ).fetchall()
     for identity, body in pending:
         row = json.loads(body)
-        row.update(outcome="observation_lost", recovered_ns=time.time_ns())
+        now = time.time_ns()
+        row.update(outcome="observation_lost", recovered_ns=now, updated_ns=now)
         if row["kind"] == "worker" and not row.get("usage"):
             row["coverage"] = "interrupted_before_usage"
         store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(row), identity))
@@ -145,4 +221,5 @@ def tracking(data):
     finally:
         active.reset(token)
         data["duration_ns"] = time.monotonic_ns() - start
+        data["ended_ns"] = time.time_ns()
         persist(data)

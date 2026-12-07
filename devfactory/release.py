@@ -7,14 +7,12 @@ from .adapters import git, ref
 from .contracts import digest
 from .journal import run_process
 from .privacy import local_environment
+from .snapshot import bare_path, fetch_refs
 
 
 def capture_refs(bare, remote):
-    prefix = "refs/devfactory/release/"
-    git(bare, "fetch", "--atomic", "--prune", "--no-tags", "--", remote,
-        "+refs/heads/*:" + prefix + "heads/*", "+refs/tags/*:" + prefix + "tags/*")
-    rows = git(bare, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
-    return {"refs/" + key.removeprefix(prefix): sha for key, sha in (row.split() for row in rows.splitlines())}
+    refs, _ = fetch_refs(bare, remote, "release")
+    return refs
 
 
 def prepare(controller, state, children):
@@ -74,7 +72,7 @@ def inspect(controller, state, members):
     key_repos = {r["repo"] for r in spec.get("unique_keys", [])}
     live, initial, references = {}, {}, {}
     for name, pinned in start.items():
-        bare = controller.store.root / "git" / state["id"] / name
+        bare = bare_path(controller.store.root, state["id"], name)
         child = members.get(name)
         receipt = None
         if child:

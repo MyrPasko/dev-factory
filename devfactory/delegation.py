@@ -11,7 +11,13 @@ def inputs(contract, assignment, issue):
     clauses = [c for c in (contract or {}).get("clauses", []) if name in c["actions"]]
     requirements = {c: [issue["criteria"][c], [a for a in issue["answers"] if a["criterion"] == c]]
                     for c in assignment["criteria"]}
-    return digest([{**assignment, "requires": sorted(assignment.get("requires", []))}, clauses, requirements])
+    bundle = [{**assignment, "requires": sorted(assignment.get("requires", []))}, clauses, requirements]
+    claims = [claim for claim in (contract or {}).get("requirement_claims", [])
+              if claim["criterion"] in requirements]
+    if claims:
+        sources = issue.get("requirement_sources", {})
+        bundle.append([claims, {key: sources[key] for claim in claims for key in claim["sources"]}])
+    return digest(bundle)
 
 
 def synchronize(controller, state):
