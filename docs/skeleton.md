@@ -80,3 +80,9 @@ Each mutating role submits complete UTF-8 contents or an explicit deletion such 
 ## Repository review and final polish
 
 The requirements evaluator corrects malformed coverage in its own session on the same candidate. Implementation gaps return to the executor and local planning gaps to the planner. A pending gate check is recorded for the gate. The reviewer judges each polishing change. A mechanical change goes from approved review to the gate. A behavior or test change reopens coverage and test assessment. The final polish verdict remains bound to its output revision during gate retries.
+
+## Repository gates
+
+Each repository provides its unit command. A Web repository can select the complete-file gate through `repos.<name>.web_gate`. Its four argument arrays are `list` (e.g. `["pnpm","exec","vitest","list","--json={report}"]`), `vitest` (e.g. `["pnpm","exec","vitest","run","--reporter=json","--outputFile","{report}"]`), `typecheck` and check-only `lint`. Optional `prepare` installs dependencies in disposable trees. Discovery compares full case names and multiplicities against the pinned base across Git renames. New files and files with added cases run whole. TypeScript and lint run even with zero selected files. The report verifies per-file case results and records command diagnostics, elapsed time and OS-reported peak RSS in bytes.
+
+A known environment failure pauses for a same-revision gate retry. Type errors and profile-classified code defects return to the executor. Profiles can identify an unrelated intermittent test with a command, diagnostic pattern and justification in `failures`. The checkpoint permits one automatic retry on that SHA. Unknown or recurring failures require an operator decision.
