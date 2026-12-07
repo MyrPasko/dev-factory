@@ -17,6 +17,7 @@ from .journal import operation
 from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
+from .edits import InvalidBatch
 from . import planning, delegation
 from .roles import RoleConfigs, RoleConfigError
 
@@ -537,8 +538,11 @@ class Controller:
                 else:
                     cwd = stack.enter_context(repo.checkout(s["sha"]))
                 request["changed_paths"] = git(
-                    cwd, "diff", "--name-only", s["base"], request["candidate"]
-                ).splitlines()
+                    cwd, "diff", "--name-only", "-z", s["base"], request["candidate"]
+                ).rstrip("\0").split("\0") if request["candidate"] != s["base"] else []
+                if role in MUTATORS and (s["targets"] or s.get("rejected_path")):
+                    paths = set(filter(None, [*request["changed_paths"], s.get("rejected_path")]))
+                    request["baseline_files"] = repo.baseline_text(s["base"], sorted(paths))
             else:
                 import tempfile
 
@@ -663,6 +667,7 @@ class Controller:
             s["pending"] = dict(
                 role=role,
                 edits=out["edits"],
+                base=s["sha"],
                 evidence=out["evidence"],
                 op=digest([s["id"], s["turn"], s["sha"], out])[:24],
             )
@@ -694,7 +699,21 @@ class Controller:
     def _apply(self, s):
         p = s["pending"]
         before = s["sha"]
-        s["sha"] = self._repo(s).apply(s["branch"], before, p["edits"], p["op"])
+        if p.get("base", before) != before:
+            raise ValueError("pending edit base differs from candidate")
+        try:
+            s["sha"] = self._repo(s).apply(s["branch"], before, p["edits"], p["op"])
+        except InvalidBatch as exc:
+            s["rejected_path"] = exc.path
+            s["feedback"] = {"invalid_batch": str(exc), "candidate": before}
+            del s["pending"]
+            pause(s, exc.reason, p["role"], s["feedback"])
+            return
+        s.pop("rejected_path", None)
+        s.setdefault("applied", {})[p["op"]] = {
+            "parent": before, "sha": s["sha"],
+            "deleted": [edit["path"] for edit in p["edits"] if edit.get("op") == "delete"],
+        }
         if p["role"] == "executor":
             if s["targets"] and s["sha"] == before:
                 pause(s, "repair_no_change", "executor", s["targets"])

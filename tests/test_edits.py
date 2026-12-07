@@ -1,0 +1,70 @@
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from devfactory.adapters import GitRepo, git, ref
+from devfactory.cli import build
+from devfactory.edits import InvalidBatch
+from devfactory.fixture import make_fixture
+
+
+class EditTests(unittest.TestCase):
+    def test_move_nine_files_reject_entire_batch_then_reconcile_lost_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            seed = root / "web"
+            (seed / "old").mkdir()
+            helpers = {f"helper_{n}.py": f"value = {n}\n" for n in range(9)}
+            for name, content in helpers.items():
+                (seed / "old" / name).write_text(content)
+            git(seed, "add", "old")
+            git(seed, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "Original helpers")
+            git(seed, "push", root / "web.git", "HEAD:main")
+            base = git(seed, "rev-parse", "HEAD")
+            changes = [{"path": "view.py", "content": "from shared.helper_0 import value\n"
+                        "def render(payload):\n    return payload['items'][value:]\n"}]
+            for name, content in helpers.items():
+                changes.extend([{"path": "shared/" + name, "content": content},
+                                {"op": "delete", "path": "old/" + name}])
+            controller = build(root)
+            original = controller.worker.run
+            proposals = [changes + [{"op": "delete", "path": "old/*.py"}],
+                         changes + [{"path": "check.py", "content": "__SEE_BELOW__"}], changes]
+            def worker(role, request, cwd):
+                if role == "executor":
+                    if request.get("feedback", {}) and "check.py" in request.get("baseline_files", {}):
+                        self.assertEqual(request["baseline_files"]["check.py"], (seed / "check.py").read_text())
+                    return {"verdict": "complete", "edits": proposals.pop(0), "evidence": ["Move helpers"]}
+                return original(role, request, cwd)
+            controller.worker.run = worker
+            assignment = json.loads((root / "assignments.json").read_text())[:1]
+            story = json.loads((root / "prepared/DEMO-1.json").read_text())
+            state = controller.start("DEMO-1", assignment, run="move", prepared=story)
+            repo = controller._repo(state)
+            for path in ("old/*.py", "check.py"):
+                self.assertEqual((state["reason"], state["rejected_path"]), ("invalid_edit_batch", path))
+                self.assertEqual(ref(repo.path, state["branch"]), base)
+                self.assertEqual(git(repo.path, "ls-tree", "-r", base), git(seed, "ls-tree", "-r", "HEAD"))
+                if path != "check.py":
+                    state = controller.resume("move")
+            apply = GitRepo.apply
+            def interrupt(*args):
+                apply(*args)
+                raise KeyboardInterrupt()
+            with patch.object(GitRepo, "apply", interrupt), self.assertRaises(KeyboardInterrupt):
+                controller.resume("move")
+            tip = ref(repo.path, state["branch"])
+            self.assertNotEqual(base, tip)
+            result = build(root).resume("move")
+            self.assertEqual((result["status"], result["sha"]), ("done", tip))
+            self.assertEqual(git(repo.path, "rev-list", "--count", base + ".." + tip), "1")
+            with repo.checkout(tip) as tree:
+                self.assertFalse((tree / "old").exists())
+                self.assertEqual(sorted(p.name for p in (tree / "shared").iterdir()), sorted(helpers))
+                self.assertIn("from shared.helper_0", (tree / "view.py").read_text())
+            for invalid in ("", "__PATCH_REQUIRED__", "__UNCHANGED_PLACEHOLDER__", "devfactory:delete-tracked-file"):
+                with self.subTest(invalid=invalid), self.assertRaises(InvalidBatch):
+                    repo.apply(state["branch"], tip, [{"path": "view.py", "content": invalid}], "invalid")
+            self.assertEqual(ref(repo.path, state["branch"]), tip)

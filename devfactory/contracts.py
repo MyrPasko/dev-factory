@@ -59,13 +59,19 @@ class Decision(Model):
 
 
 class Edit(Model):
-    path: Text
+    path: str
     content: str
+    op: Literal["write"] = "write"
+
+
+class Delete(Model):
+    path: str
+    op: Literal["delete"]
 
 
 class Changes(Model):
     verdict: Literal["complete"]
-    edits: list[Edit]
+    edits: list[Edit | Delete]
     evidence: Annotated[list[Text], Field(min_length=1)]
 
 
