@@ -15,6 +15,8 @@ cd "$LOCAL_DEV"
 
 `session` binds a new operator UUID to the issue and attempt and opens ordinary interactive Claude Code in Local Dev. Tell Claude to execute these shell commands in the current directory. The controller runs in its own process after `start` returns.
 
+A profile may mark a dependency probe `repository_only` and name its applicable repositories under `repos`. The doctor lists these probes in `assignment_checks`. A selected repository must pass its checks before its first worker call. A product can plan with read-only source evidence before it decides which repositories need edits.
+
 ```sh
 ./local-devfactory/v2/driver start DEMO-1 pilot-02
 ./local-devfactory/v2/driver wait DEMO-1 pilot-02

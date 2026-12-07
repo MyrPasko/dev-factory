@@ -90,8 +90,28 @@ class LocalDevTests(unittest.TestCase):
         self.assertEqual((done["status"], done["sha"]), ("done", job["sha"]))
         self.assertEqual(len(done["gate_history"]), 2)
 
+    def test_product_checks_a_repository_dependency_before_spending_its_worker_calls(self):
+        marker = self.root / "available"
+        self.cfg["preflight"] = {"probes": [{"id": "web_dependency", "repos": ["web"], "repository_only": True,
+                                             "argv": ["test", "-f", str(marker)]}]}
+        self.profile_file.write_text(json.dumps(self.cfg))
+        core = build(self.fixture)
+        self.addCleanup(core.store.close_thread)
+        job = core.start(self.issue, authorized_assignments(self.story, self.cfg["repos"]),
+                         product=True, prepared=self.story, run="scoped")
+        web = core.status(job["children"]["web"])
+        self.assertEqual(job["reason"], "preflight_failed")
+        self.assertEqual(web["history"], [])
+        self.assertIn("plan_evaluator", [h["role"] for h in job["history"]])
+        self.assertEqual([r["check"] for r in web["preflight"] if not r["passed"]], ["web_dependency"])
+        marker.touch()
+        finished = core.resume("scoped")
+        self.assertEqual((finished["status"], finished["initial_git"]), ("done", job["initial_git"]))
+
     def test_attempt_provenance_is_immutable_and_doctor_distinguishes_joint_dependency(self):
-        self.cfg["preflight"] = {"probes": [{"id": "joint_engine", "argv": ["false"], "integration_only": True}]}
+        self.cfg["preflight"] = {"probes": [
+            {"id": "joint_engine", "argv": ["false"], "integration_only": True},
+            {"id": "web_dependency", "repos": ["web"], "repository_only": True, "argv": ["false"]}]}
         self.profile_file.write_text(json.dumps(self.cfg))
         names = ["profile.json", "scripts.json", "prepared/DEMO-1.json",
                  *[str(f.relative_to(self.fixture)) for f in (self.fixture / "roles").glob("*.toml")]]
@@ -106,6 +126,8 @@ class LocalDevTests(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertTrue(report["ready_to_start"])
         self.assertFalse(report["integration_dependencies_ready"])
+        self.assertFalse(report["assignment_checks"]["web"][0]["passed"])
+        self.assertEqual(list(report["assignment_checks"]), ["web"])
         target, initial = operator.provision_attempt(self.root, deployment, self.issue, "pilot-02")
         later = {**deployment, "release": "b" * 40}
         _, bound = operator.provision_attempt(self.root, later, self.issue, "pilot-02")
