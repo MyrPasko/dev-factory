@@ -18,7 +18,7 @@ from .journal import interrupted_calls, operation, persist, run_process
 from .snapshot import SnapshotError, bare_path, manifest, saved_snapshot
 from .services import GitHubDelivery
 from .preflight import check as check_environment
-from .prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments
+from .prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments, material_questions
 from .edits import InvalidBatch
 from . import planning, delegation, repository_gate, joint, acceptance, release, verification
 from .roles import RoleConfigs, RoleConfigError, packaged_models
@@ -268,6 +268,8 @@ class Controller:
         members = self._legacy_snapshots(state, launch)
         acknowledged = time.time_ns()
         state.update(status="preparing", next="snapshot", reason=None)
+        if state.get("prepared_revision") and material_questions(state["issue"]):
+            self._intake(state, state["issue"])
         preparation = dict(schema=1, state=state, binding=self._start_binding(state),
                            requested_ns=requested_ns or acknowledged, acknowledged_ns=acknowledged,
                            updated_ns=acknowledged, repo=None,
@@ -400,7 +402,7 @@ class Controller:
     def _intake(self, s, issue):
         for question in issue["questions"]:
             self._question(s, question)
-        material = [q for q in issue["questions"] if q["impact"] == "material"]
+        material = material_questions(issue)
         if material:
             pause(s, "requirements_conflict", "planner", material)
             return False
@@ -463,9 +465,16 @@ class Controller:
                      status="running", next="planner", checked={}, publications={}, assignment_index=0)
         if state["kind"] == "repository":
             state["assignments"][0]["criteria"] = list(issue["criteria"])
-        self._intake(state, issue)
-        self.store.save(state)
-        return state["status"] == "running"
+        ready = self._intake(state, issue)
+        if "manifest" in state:
+            self.store.save(state)
+        else:
+            preparation = self.store.preparation(state["id"])
+            if ready:
+                state.update(status="preparing", next="snapshot")
+            preparation["state"] = state
+            self.store.save_preparation(preparation)
+        return ready
 
     def resume(self, run):
         with self.store.exclusive(run):
@@ -480,6 +489,8 @@ class Controller:
         if s["status"] in ("preparing", "preparation_failed"):
             s = self._complete_preparation(s["id"])
             return self._drive(s) if s["status"] == "running" else s
+        if s["status"] == "paused" and "manifest" not in s and s.get("blocked"):
+            return s
         if s.get("manifest", {}).get("policy") != "pinned-v1":
             raise ValueError("unrecognized snapshot policy; restore the original driver or migrate the checkpoint")
         if self.version != s["version"]:

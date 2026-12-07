@@ -168,10 +168,87 @@ class LocalDevTests(unittest.TestCase):
         shutil.copy2(Path(__file__).resolve().parents[1] / "scripts" / "local-dev-driver", driver)
         return local_dev, runtime, driver
 
-    def test_operator_scenario_preserves_wait_pause_after_export_and_tracks_identities(self):
-        self.story["questions"] = [dict(criterion="AC1", evidence="conflicting copy", impact="material",
-                                        request="Which copy?", assumption="Await resolution.")]
+    def claude_double(self, driver):
+        claude = self.root / "claude"
+        receipt = self.root / "claude.json"
+        claude.write_text(f"#!{sys.executable}\n" + """\
+import json, os, shlex, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+Path(os.environ['CLAUDE_TEST_RECEIPT']).write_text(json.dumps({'args': args, 'cwd': os.getcwd()}))
+if args[0] == '--resume':
+    sys.exit(0)
+invocation = shlex.split(args[0].splitlines()[1])
+assert Path(invocation[0]).resolve() == Path(os.environ['CLAUDE_TEST_DRIVER']).resolve()
+assert invocation[1] == 'start'
+os.execv(invocation[0], invocation)
+""")
+        claude.chmod(0o700)
+        return ({**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                 "CLAUDE_TEST_RECEIPT": str(receipt), "CLAUDE_TEST_DRIVER": str(driver)}, receipt)
+
+    def test_one_session_command_starts_the_run_and_reopen_attaches(self):
+        local_dev, runtime, driver = self.install_operator()
+        env, receipt = self.claude_double(driver)
+        result = subprocess.run([driver, "session", self.issue], cwd=self.root, env=env,
+                                check=True, capture_output=True, text=True, timeout=30)
+        acknowledgement = json.loads(result.stdout)
+        run = acknowledgement["id"]
+        self.assertRegex(run, r"^[0-9a-f]{32}$")
+        self.assertEqual(acknowledgement["status"], "preparing")
+        started = json.loads(receipt.read_text())
+        self.assertEqual(Path(started["cwd"]).resolve(), local_dev.resolve())
+        args = started["args"]
+        self.assertEqual(args[args.index("--allowedTools") + 1], f"Bash({args[0].splitlines()[1]})")
+        session = args[args.index("--session-id") + 1]
+        attempt = runtime / "attempts" / self.issue / run
+        self.assertEqual(json.loads((attempt / "launch.json").read_text())["operator_session"], session)
+        finished = subprocess.run([driver, "wait", self.issue, run], check=True, capture_output=True,
+                                  text=True, timeout=30)
+        self.assertEqual(json.loads(finished.stdout)["status"], "done")
+        subprocess.run([driver, "reopen", self.issue, run], env=env, check=True, timeout=30)
+        self.assertEqual(json.loads(receipt.read_text())["args"][:2], ["--resume", session])
+
+    def test_session_reports_material_questions_before_claude_or_capture(self):
+        question = dict(criterion="AC1", evidence="conflicting copy", impact="material",
+                        request="Which copy?", assumption="Await resolution.")
+        self.story["questions"] = [question]
         (self.fixture / "prepared" / (self.issue + ".json")).write_text(json.dumps(self.story))
+        _, runtime, driver = self.install_operator()
+        env, receipt = self.claude_double(driver)
+        result = subprocess.run([driver, "session", self.issue, "blocked"], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {"status": "blocked", "reason": "requirements_conflict", "detail": [question]})
+        self.assertFalse(receipt.exists())
+        self.assertFalse((runtime / "attempts" / self.issue / "blocked").exists())
+        diagnostic = subprocess.run([driver, "doctor", self.issue], capture_output=True, text=True, timeout=30)
+        self.assertEqual(diagnostic.returncode, 2, diagnostic.stderr)
+        report = json.loads(diagnostic.stdout)
+        self.assertFalse(report["ready_to_start"])
+        self.assertEqual(report["diagnostics"][0]["questions"], [question])
+
+    def test_failed_local_startup_probe_blocks_session_and_direct_start(self):
+        self.cfg["preflight"] = {"probes": [{"id": "local_dependency", "argv": ["false"]}]}
+        self.profile_file.write_text(json.dumps(self.cfg))
+        _, runtime, driver = self.install_operator()
+        env, receipt = self.claude_double(driver)
+        for action in ("session", "start"):
+            with self.subTest(action=action):
+                result = subprocess.run([driver, action, self.issue, action], env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["reason"], "preflight_failed")
+                self.assertEqual(report["detail"][0]["reason"], "local_dependency_failed")
+                self.assertFalse((runtime / "attempts" / self.issue / action / "state" / "git").exists())
+        self.assertFalse(receipt.exists())
+
+    def test_operator_scenario_preserves_wait_pause_after_export_and_tracks_identities(self):
+        self.cfg["integration"]["argv"] = [sys.executable, "-c", "raise SystemExit(7)"]
+        self.profile_file.write_text(json.dumps(self.cfg))
         local_dev, runtime, driver = self.install_operator()
         docs = (Path(__file__).resolve().parents[1] / "docs" / "local-dev.md").read_text()
         scenario = next(block.split("```", 1)[0] for block in docs.split("```sh\n")

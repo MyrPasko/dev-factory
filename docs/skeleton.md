@@ -2,7 +2,7 @@
 
 ## Run and recover
 
-An installed Local Dev deployment has a [versioned launcher](local-dev.md) with a separate directory for each issue and attempt. A prepared-story run can hold verified candidate refs for local review using `delivery.kind = "review"`.
+An installed Local Dev deployment has a [versioned launcher](local-dev.md) with a separate directory for each issue and attempt. `session ISSUE [RUN]` checks local startup requirements before opening Claude Code with the launch request. A prepared-story run can hold verified candidate refs for local review using `delivery.kind = "review"`.
 
 The controller takes an issue key and authorized assignments. The fixture launcher reads prepared stories and authorized repositories from the directory created by `init`. Each invocation opens the same local SQLite store. The default launcher hands a per-run lock to a detached controller. Use `wait` for a terminal result and `attach --follow` for replayable events. A second monitor can join by run ID. `start --foreground` remains available.
 

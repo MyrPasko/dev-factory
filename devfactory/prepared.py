@@ -111,6 +111,10 @@ def load_prepared(path, key):
     return prepared
 
 
+def material_questions(issue):
+    return [question for question in issue["questions"] if question["impact"] == "material"]
+
+
 def authorized_assignments(issue, repos):
     return [dict(repo=repo, criteria=list(issue["criteria"]), task=f"Plan the work assigned to {repo}.")
             for repo in repos]

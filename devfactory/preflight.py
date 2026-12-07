@@ -136,7 +136,7 @@ def docker_image_probe(argv, docker):
             argv[1:4] == ["--context=" + context, "image", "inspect"])
 
 
-def check(controller, state, *, integration=False, only=None):
+def check(controller, state, *, integration=False, only=None, before_snapshot=False):
     profile = controller.profile
     cfg = profile.get("preflight", {})
     directory = controller.store.root.parent
@@ -177,9 +177,10 @@ def check(controller, state, *, integration=False, only=None):
         if delivery.get("kind") == "github":
             for missing in sorted(names - delivery.get("targets", {}).keys()):
                 observe("github_" + missing, lambda: "github_target_missing")
-        for name, target in delivery.get("targets", {}).items():
-            if name in names:
-                observe("github_" + name, lambda: github_access(controller, state, name, target))
+        if not before_snapshot:
+            for name, target in delivery.get("targets", {}).items():
+                if name in names:
+                    observe("github_" + name, lambda: github_access(controller, state, name, target))
     docker = cfg.get("docker")
     selected = [spec for spec in cfg.get("probes", [])
                 if (only is None or spec["id"] in only)

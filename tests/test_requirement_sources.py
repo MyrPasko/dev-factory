@@ -110,6 +110,8 @@ class RequirementSourcesTests(unittest.TestCase):
         self.assertEqual(result["detail"], [self.story["findings"][1]["question"]])
         self.assertEqual(observed, [])
         self.assertEqual(result["children"], {})
+        self.assertNotIn("initial_git", result)
+        self.assertFalse(any(call["name"] == "snapshot" for call in self.controller.store.calls("suite")))
 
         self.story.update(
             revision="2", resolves=[result["blocked"]["id"]],
@@ -119,7 +121,7 @@ class RequirementSourcesTests(unittest.TestCase):
         self.assertTrue(self.controller.supply(result, self.prepare()))
         updated = self.controller.resume("suite")
         self.assertEqual(updated["status"], "done")
-        self.assertEqual(updated["initial_git"], result["initial_git"])
+        self.assertTrue(updated["initial_git"])
         claim, = updated["contract"]["requirement_claims"]
         self.assertEqual(claim["behavior"], "Use final label")
         self.assertEqual(claim["sources"], ["frame", "issue"])

@@ -23,8 +23,10 @@ class PreparedTests(unittest.TestCase):
             story["questions"] = [dict(criterion="AC1", evidence="conflicting copy", impact="material",
                                        request="Which copy?", assumption="Await resolution.")]
             path.write_text(json.dumps(story))
-            accepted = call("start", "DEMO-1", "--repo", "web", "--id", "one")
-            self.assertEqual(accepted["status"], "preparing")
+            rejected = call("start", "DEMO-1", "--repo", "web", "--id", "one", expected=2)
+            self.assertEqual(rejected["status"], "paused")
+            self.assertEqual(rejected["progress"]["preparation"]["members"], {})
+            self.assertFalse((root / "state" / "git" / "one").exists())
             start = call("wait", "one", expected=2)
             question = start["blocked"]["id"]
             self.assertEqual(start["reason"],"requirements_conflict")
@@ -45,5 +47,6 @@ class PreparedTests(unittest.TestCase):
             self.assertEqual(result["status"],"done")
             again = call("resume","one","--prepared",str(path))
             self.assertEqual(again["sha"],result["sha"])
-            self.assertEqual(again["initial_git"],start["initial_git"])
+            self.assertEqual(again["initial_git"],result["initial_git"])
+            self.assertIn("web", result["initial_git"])
             self.assertEqual(again["prepared_revision"],"2")
