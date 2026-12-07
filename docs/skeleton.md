@@ -66,3 +66,7 @@ Preparation fetches upstream branches and tags atomically into a private bare re
 ## Profile installation and preflight
 
 `python -m devfactory.cli DEST install-profile SOURCE` installs the files listed by SHA-256 in `SOURCE/profile-manifest.json` under `files`. Use relative paths for role configurations and profile assets. Declare verifier and isolation scripts in `preflight.assets` with their paths and SHA-256. A Docker specification provides its context and expected engine ID. Named feed and platform probes take an argument array, an optional expected output, and optional repository scope. Mark a probe `at_integration` to repeat it before the joint gate. Claude authentication uses the worker environment. GitHub targets use a private test commit, a dry-run push and GitHub permissions, with an optional PR permission probe. Actual write compatibility requires a separately authorized control delivery. Fix a failed dependency and resume the existing attempt.
+
+## Product planning
+
+Prepared product stories use structured clauses for each criterion, observable outcomes, the producer, intermediaries, consumers, their dispositions and authorized assignments. Both planning roles receive their own detached views of the same pinned code and tests. The evaluator supplies independent source quotations, consumer consequences and corrections. Missing decisions, unauthorized edits and unsupported citations send the plan back before delegation.

@@ -17,6 +17,7 @@ from .journal import operation
 from .snapshot import manifest
 from .preflight import check as check_environment
 from .prepared import PreparedStory
+from . import planning
 from .roles import RoleConfigs, RoleConfigError
 
 disable_exports()
@@ -130,6 +131,7 @@ class Controller:
             key=issue["key"],
             issue=issue,
             assignments=assignments,
+            authorized=names,
             parent=parent,
             handoff=handoff,
             status="running",
@@ -433,8 +435,8 @@ class Controller:
         configured = dict(instruction=ROLES[role], context=context)
         if self.role_configs:
             sources = {}
-            for a in s["assignments"]:
-                name = a["repo"]
+            names = list(s["manifest"]["members"]) if s["kind"] == "product" and s.get("prepared_revision") else [a["repo"] for a in s["assignments"]]
+            for name in names:
                 tree = self.store.root / "git" / (s["parent"] or s["id"]) / name
                 sha = s.get("sha") or s["initial_git"][name]
                 sources[name] = (tree, sha)
@@ -475,6 +477,9 @@ class Controller:
         if not self._fresh(s):
             return
         schema = PRODUCT_PLAN if role == "planner" and s["kind"] == "product" else RESPONSES[role]
+        shared = s["kind"] == "product" and s.get("prepared_revision")
+        if shared and role in ("planner", "plan_evaluator"):
+            schema = planning.PROPOSAL if role == "planner" else planning.EVALUATION
         request = self._request(s, role, schema)
         session = self._session(s, role)
         product_planner = s["kind"] == "product" and role == "planner"
@@ -495,6 +500,16 @@ class Controller:
                 import tempfile
 
                 cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                if shared:
+                    sources = s["manifest"]["members"]
+                    request["sources"] = {n: {"sha": m["sha"], "access": m["access"]} for n, m in sources.items()}
+                    for name, member in sources.items():
+                        bare = self.store.root / "git" / s["id"] / name
+                        git(cwd, "clone", "--quiet", "--shared", "--no-checkout", bare, cwd / name)
+                        git(cwd / name, "checkout", "--quiet", "--detach", member["sha"])
+                    if role == "plan_evaluator":
+                        request["plan_diagnostics"] = planning.contract_errors(
+                            s["plan"], s["issue"], sources, cwd, s.get("contract"))
             for attempt in range(3):
                 try:
                     with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:
@@ -504,6 +519,10 @@ class Controller:
                             session["sent"] = True
                             self.store.save(s)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                    if shared and role == "plan_evaluator" and out["verdict"] in ("accept", "revise"):
+                        errors = [*request["plan_diagnostics"], *planning.source_errors(out["sources"], sources, cwd)]
+                        if errors:
+                            out.update(verdict="revise", reason=" ".join(errors), corrections=errors)
                     if session:
                         session.update(sha=s["sha"], verdict=out["verdict"])
                     break
@@ -559,11 +578,13 @@ class Controller:
             s["plan"] = {**out, "revision": digest(out)}
             move(s, "plan_evaluator")
         elif role == "plan_evaluator":
-            s["feedback"] = out["reason"]
+            s["feedback"] = out if shared else out["reason"]
             if verdict == "revise":
                 move(s, "planner")
             elif s["kind"] == "product":
                 s["contract"] = s["plan"]
+                if shared:
+                    s["assignments"] = s["plan"]["assignments"]
                 move(s, "delegate")
             else:
                 saved = s.get("handoff") or {}

@@ -18,6 +18,29 @@ class ScriptedWorker:
         if values:
             attempt = request["role_attempt"] - 1
             return values[min(attempt, len(values) - 1)]
+        if scope == "product" and request["issue"].get("source") == "purifier" and role in ("planner", "plan_evaluator"):
+            refs = []
+            for name, source in request["sources"].items():
+                for kind, file in (("code", next(iter(BASE.get(name, {"check.py": ""})))), ("test", "check.py")):
+                    path = checkout / name / file
+                    if path.is_file():
+                        refs.append(dict(repo=name, sha=source["sha"], path=file,
+                                         quote=path.read_text().splitlines()[0], kind=kind))
+            if role == "plan_evaluator":
+                errors = request.get("plan_diagnostics", [])
+                return dict(verdict="revise" if errors else "accept", reason=" ".join(errors) or "Pinned sources support the plan.",
+                            sources=refs, consequences="The consumer must receive the same items.",
+                            corrections=errors)
+            names = [name for name, info in request["sources"].items() if info["access"] == "write"]
+            assignments = [dict(repo=name, criteria=list(request["issue"]["criteria"]), task=f"Implement the {name} part.")
+                           for name in names]
+            producer = "api" if "api" in names else names[0]
+            clauses = [dict(criterion=key, behavior=value, existing=False, producer=producer, intermediaries=[],
+                            consumers=[n for n in names if n != producer], actions={n:"change" for n in names},
+                            observations=[key + "-outcome"], sources=refs)
+                       for key, value in request["issue"]["criteria"].items()]
+            return dict(verdict="propose", contract="The API returns an items array.", steps=["Implement and observe the item list."],
+                        evidence=["Pinned source and tests"], assignments=assignments, clauses=clauses, affected=names)
         if role == "planner":
             contract = (
                 {"contract": "The API returns an object with an items array of strings."}
