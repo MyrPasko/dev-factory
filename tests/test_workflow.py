@@ -185,7 +185,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(s["reason"], "requirements_conflict")
         self.assertFalse(s["children"])
         self.assertEqual(self.core.resume(s["id"])["status"], "paused")
-        self.assertEqual(self.core.store.db.execute("SELECT count(*) FROM effects").fetchone()[0], 1)
+        comment_count = self.core.store.db.execute(
+            "SELECT count(*) FROM effects WHERE kind='comment'"
+        ).fetchone()[0]
+        self.assertEqual(comment_count, 1)
         issue["comments"].append(
             {
                 "id": "m2",

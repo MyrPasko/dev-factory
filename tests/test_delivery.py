@@ -129,6 +129,21 @@ class DeliveryTests(unittest.TestCase):
     def test_four_prs_recover_then_reconcile_heads_keys_and_packages(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = hosted_fixture(tmp)
+            auth = root / "auth.git"
+            base = git(auth, "rev-parse", "refs/heads/main")
+            tree = git(auth, "rev-parse", f"{base}^{{tree}}")
+            other = git(auth, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", base, "-m", "Case-only refs")
+            git(auth, "update-ref", "refs/heads/Key-Check", base)
+            git(auth, "update-ref", "refs/tags/Release", base)
+            # Packing the first spellings makes this fixture valid even on a
+            # case-insensitive volume with Git's default files backend.
+            git(auth, "pack-refs", "--all")
+            git(auth, "update-ref", "refs/heads/key-check", other)
+            git(auth, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "tag.gpgSign=false", "tag", "-a", "release", other, "-m", "Synthetic release")
+            case_refs = {"refs/heads/Key-Check": base, "refs/heads/key-check": other, "refs/tags/Release": base,
+                         "refs/tags/release": git(auth, "rev-parse", "refs/tags/release")}
             crash = subprocess.run([sys.executable,"-c",CRASH,tmp],check=False)
             self.assertEqual(crash.returncode,83)
             c = build(root)
@@ -137,6 +152,10 @@ class DeliveryTests(unittest.TestCase):
             done = c.resume("delivery")
             self.assertEqual(done["status"],"done",done.get("detail"))
             self.assertEqual(done["release_status"],"verified")
+            initial_refs = done["manifest"]["members"]["auth"]["refs"]
+            live_refs = done["release_refs"]["auth"]
+            self.assertEqual({name: initial_refs[name] for name in case_refs}, case_refs)
+            self.assertEqual({name: live_refs[name] for name in case_refs}, case_refs)
             self.assertEqual(len(done["publications"]),4)
             original = done["local_delivery"]["revisions"]
             for repo, result in done["publications"].items():

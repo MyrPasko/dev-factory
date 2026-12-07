@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
@@ -14,13 +15,14 @@ from pathlib import Path
 from .privacy import disable_exports
 from .store import Store
 from .journal import interrupted_calls, operation, persist, run_process
-from .snapshot import manifest
+from .snapshot import SnapshotError, bare_path, manifest, saved_snapshot
 from .services import GitHubDelivery
 from .preflight import check as check_environment
 from .prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments
 from .edits import InvalidBatch
-from . import planning, delegation, repository_gate, joint, acceptance, release
+from . import planning, delegation, repository_gate, joint, acceptance, release, verification
 from .roles import RoleConfigs, RoleConfigError, packaged_models
+from . import requirements_sources as evidence
 
 disable_exports()
 
@@ -107,14 +109,10 @@ class Controller:
 
     def _repo(self, s):
         return GitRepo(
-            self.store.root / "git" / (s["parent"] or s["id"]) / s["repo"], self.profile["repos"][s["repo"]]["source"]
+            bare_path(self.store.root, s["parent"] or s["id"], s["repo"]), self.profile["repos"][s["repo"]]["source"]
         )
 
-    def _new(self, run, kind, issue, assignments, *, parent=None, handoff=None, continued_from=None):
-        if self.store.load(run):
-            raise ValueError("run already exists")
-        if parent is None and self.store.has_calls(run):
-            raise ValueError("run ID has evidence from an interrupted preparation; start with a new ID")
+    def _initial(self, run, kind, issue, assignments, *, parent=None, handoff=None, continued_from=None):
         assignments = [Assignment.model_validate(a).model_dump(exclude_defaults=True) for a in assignments]
         names = [a["repo"] for a in assignments]
         if (
@@ -156,13 +154,18 @@ class Controller:
         )
         if continued_from:
             s["continued_from"] = continued_from
-        s["manifest"] = manifest(self, s, names)
-        s["initial_git"] = {k: v["sha"] for k, v in s["manifest"]["members"].items()}
         if issue.get("source") == "purifier":
             s["prepared_revision"] = issue["revision"]
             s["revision_history"] = {issue["revision"]: issue["fingerprint"]}
         if kind == "repository":
             s["repo"] = names[0]
+        return s
+
+    def _initialize(self, s, snapshot):
+        issue, handoff = s["issue"], s["handoff"]
+        s["manifest"] = snapshot
+        s["initial_git"] = {k: v["sha"] for k, v in snapshot["members"].items()}
+        if s["kind"] == "repository":
             cfg = self.profile["repos"][s["repo"]]
             branch = cfg["branches"][issue["type"]].format(issue=issue["key"])
             if branch == cfg["base"]:
@@ -186,30 +189,160 @@ class Controller:
                 start, base = handoff["sha"], handoff["base"]
                 git(repo.path, "merge-base", "--is-ancestor", base, start)
             s.update(branch=branch, base=base, sha=repo.start(branch, start))
-        self.store.save(s)
-        return s
+
+    def _new(self, run, kind, issue, assignments, *, parent, handoff=None):
+        if self.store.load(run):
+            raise ValueError("run already exists")
+        state = self._initial(run, kind, issue, assignments, parent=parent, handoff=handoff)
+        self._initialize(state, manifest(self, state, state["authorized"]))
+        self.store.save(state)
+        return state
+
+    def _bound_launch(self, state):
+        path = self.store.root.parent / "launch.json"
+        try:
+            launch = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return {}
+        expected = {"run": state["id"], "issue": state["key"], "fingerprint": state["issue"]["fingerprint"]}
+        return launch if isinstance(launch, dict) and all(launch.get(k) == v for k, v in expected.items()) else {}
+
+    def _legacy_snapshots(self, state, launch):
+        """Authorize reuse of journal-only data by binding it to an installed input."""
+        run = state["id"]
+        calls = self.store.calls(run)
+        if not calls:
+            return {}
+        if not state.get("continued_from") and not launch:
+            raise ValueError("legacy journal lacks launch provenance for these inputs; use a new ID")
+        read_only = self.profile.get("read_only", {})
+        roots = set(state["authorized"]) | read_only.keys()
+        compatible = ("profile", "roles", "verifier")
+        for call in calls:
+            if call["name"] not in ("snapshot", "git") or any(
+                call["versions"].get(name) != self.versions[name] for name in compatible
+            ):
+                raise ValueError("legacy preparation is incompatible with this profile; use a new ID")
+            if call.get("repo") and call["repo"] not in roots:
+                raise ValueError("legacy preparation includes another repository; use a new ID")
+        members = {}
+        for call in calls:
+            if call["name"] == "snapshot" and call["outcome"] == "completed" and call.get("repo"):
+                name = call["repo"]
+                config = read_only.get(name) or self.profile["repos"][name]
+                member = saved_snapshot(self.store.root, run, name, config["base"])
+                if member["sha"] != call.get("sha"):
+                    raise SnapshotError("snapshot_integrity_failed", "legacy snapshot differs from its journal")
+                members[name] = {**member, "access": "read" if name in read_only else "write"}
+        return members
+
+    @staticmethod
+    def _start_binding(state):
+        return digest([state["key"], state["issue"]["fingerprint"], state["kind"], state["assignments"],
+                       state.get("reuse_from"), state.get("handoff")])
+
+    def _existing_start(self, state):
+        run = state["id"]
+        preparation = self.store.preparation(run)
+        if preparation:
+            if preparation["binding"] != self._start_binding(state):
+                raise ValueError("run ID is already bound to different start inputs")
+            return self.store.load(run) or preparation["state"]
+        previous = self.store.load(run)
+        if previous is not None:
+            # Old completed/paused runs only recorded the authorized scope and the initial revision.
+            issue = state["issue"]
+            fingerprint = previous.get("revision_history", {}).get(issue.get("revision"),
+                                                                    previous["issue"]["fingerprint"])
+            if (previous["key"] != state["key"] or previous["kind"] != state["kind"]
+                    or previous["authorized"] != state["authorized"] or fingerprint != issue["fingerprint"]):
+                raise ValueError("run ID is already bound to different start inputs")
+        return previous
+
+    def begin(self, state, *, requested_ns=None):
+        """Bind the attempt and its exact input while the caller owns the root lock."""
+        previous = self._existing_start(state)
+        if previous is not None:
+            return previous
+        launch = self._bound_launch(state)
+        members = self._legacy_snapshots(state, launch)
+        acknowledged = time.time_ns()
+        state.update(status="preparing", next="snapshot", reason=None)
+        preparation = dict(schema=1, state=state, binding=self._start_binding(state),
+                           requested_ns=requested_ns or acknowledged, acknowledged_ns=acknowledged,
+                           updated_ns=acknowledged, repo=None,
+                           repositories=[*state["authorized"], *self.profile.get("read_only", {})],
+                           members=members, versions=self.versions)
+        for name, length in (("release", 40), ("profile", 64)):
+            value = launch.get(name)
+            if isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value):
+                preparation["launch_" + name] = value
+        self.store.save_preparation(preparation)
+        return state
+
+    def start_input(self, run, key, assignments, *, product, prepared=None, reuse_from=None):
+        TypeAdapter(Identifier).validate_python(run)
+        if reuse_from == run:
+            raise ValueError("reuse requires a previous attempt")
+        issue = PreparedStory.model_validate(prepared).snapshot(key) if prepared is not None else self.jira.read(key)
+        state = self._initial(run, "product" if product else "repository", issue, assignments)
+        if reuse_from:
+            state["reuse_from"] = reuse_from
+        return state
+
+    def _complete_preparation(self, run):
+        preparation = self.store.preparation(run)
+        state = preparation["state"]
+        if preparation.get("schema") != 1 or self.version != state["version"]:
+            self.store.fail_preparation(preparation, "preparation_version_changed", "ValueError")
+            raise ValueError("workflow or profile changed since preparation checkpoint")
+        state.update(status="preparing", reason=None)
+        preparation.pop("failure", None)
+        self.store.save_preparation(preparation)
+
+        def before_member(name):
+            preparation["repo"] = name
+            self.store.save_preparation(preparation)
+
+        def on_member(name, member):
+            preparation["members"][name] = member
+            self.store.save_preparation(preparation)
+
+        try:
+            snapshot = manifest(self, state, state["authorized"], members=preparation["members"],
+                                before_member=before_member, on_member=on_member)
+            preparation["repo"] = None
+            state = {**state, "status": "running", "next": "planner"}
+            self._initialize(state, snapshot)
+            if state["kind"] == "repository" and state.get("reuse_from"):
+                self.offer_reuse(state, state["reuse_from"])
+                state.pop("reuse_from")
+            self._intake(state, state["issue"])
+        except Exception as exc:
+            reason = getattr(exc, "diagnostic_code", None) or "preparation_failed"
+            process_exit = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else getattr(exc, "process_exit", None)
+            self.store.fail_preparation(preparation, reason, type(exc).__name__, process_exit=process_exit)
+            raise
+        preparation["finished_ns"] = time.time_ns()
+        self.store.promote_preparation(preparation, state)
+        return state
 
     def start(self, key, assignments, *, product=False, run=None, prepared=None, reuse_from=None):
         run = run or uuid.uuid4().hex
-        TypeAdapter(Identifier).validate_python(run)
         with self.store.exclusive(run):
-            s = self.prepare(run, key, assignments, product=product, prepared=prepared, reuse_from=reuse_from)
-            return self._drive(s)
+            state = self.prepare(run, key, assignments, product=product, prepared=prepared, reuse_from=reuse_from)
+            if state["status"] == "running":
+                return self._drive(state)
+            return state
 
     def prepare(self, run, key, assignments, *, product, prepared=None, reuse_from=None):
-        TypeAdapter(Identifier).validate_python(run)
-        issue = PreparedStory.model_validate(prepared).snapshot(key) if prepared is not None else self.jira.read(key)
-        s = self._new(run, "product" if product else "repository", issue, assignments)
-        if reuse_from:
-            if reuse_from == run:
-                raise ValueError("reuse requires a previous attempt")
-            if product:
-                s["reuse_from"] = reuse_from
-            else:
-                self.offer_reuse(s, reuse_from)
-        self._intake(s, issue)
-        self.store.save(s)
-        return s
+        """Synchronous preparation for an in-process caller that holds the run lock."""
+        state = self.begin(self.start_input(run, key, assignments, product=product,
+                                            prepared=prepared, reuse_from=reuse_from))
+        if state["status"] in ("preparing", "preparation_failed"):
+            interrupted_calls(self.store, run)
+            return self._complete_preparation(run)
+        return state
 
     def offer_reuse(self, state, previous_run):
         previous = self.status(previous_run)
@@ -231,8 +364,11 @@ class Controller:
 
     def status(self, run):
         s = self.store.load(run)
-        if not s:
-            raise KeyError(run)
+        if s is None:
+            preparation = self.store.preparation(run)
+            if preparation is None:
+                raise KeyError(run)
+            return preparation["state"]
         return s
 
     def _drive(self, s):
@@ -268,12 +404,15 @@ class Controller:
         if material:
             pause(s, "requirements_conflict", "planner", material)
             return False
+        if s["kind"] == "repository" and not s["parent"] and issue.get("requirement_sources"):
+            pause(s, "scope_decision", "planner", "Product planning must verify the prepared sources.")
+            return False
         return True
 
     @staticmethod
     def _criterion_evidence(issue, criterion):
         answers = [c for c in issue["answers"] if c["criterion"] == criterion]
-        return digest([issue["criteria"].get(criterion), answers])
+        return digest([issue["criteria"].get(criterion), answers, evidence.criterion_sources(issue, criterion)])
 
     def _fresh(self, s):
         if s.get("prepared_revision"):
@@ -296,16 +435,30 @@ class Controller:
         issue = PreparedStory.model_validate(prepared).snapshot(state["key"])
         if issue["fingerprint"] == state["issue"]["fingerprint"]:
             return False
+        if state["status"] != "paused" or issue["revision"] in state["revision_history"]:
+            raise ValueError("expected a new prepared revision for a paused run")
+        revised_verification = verification.validate_update(state["issue"], issue)
+        superseded = evidence.verify_supersession(state["issue"], issue)
         blocked = state.get("blocked")
-        if not blocked or state["status"] != "paused" or blocked["id"] not in issue["resolves"]:
-            raise ValueError("revision does not resolve this run's open question")
-        criterion = blocked["question"]["criterion"]
-        if (criterion not in issue["criteria"] or issue["revision"] in state["revision_history"]
-                or self._criterion_evidence(issue, criterion) == self._criterion_evidence(state["issue"], criterion)):
-            raise ValueError("expected a new revision with a relevant criterion or decision")
+        if blocked:
+            criterion = blocked["question"]["criterion"]
+            if blocked["id"] not in issue["resolves"]:
+                raise ValueError("revision does not resolve this run's open question")
+            unchanged = self._criterion_evidence(issue, criterion) == self._criterion_evidence(state["issue"], criterion)
+            if criterion not in issue["criteria"] or (unchanged and not verification.affects(state["issue"], issue, criterion)):
+                raise ValueError("expected a new revision with relevant criterion evidence or approval")
+        elif not (
+            (revised_verification and state["reason"] in ("verification_feasibility", "integration_evidence"))
+            or evidence.replaces_unavailable_source(state, issue)
+            or (superseded and state["kind"] == "product" and not state["children"])
+        ):
+            raise ValueError("revision must resolve the blocked requirement, source or verification contract")
         state["revision_history"][issue["revision"]] = issue["fingerprint"]
         state.pop("blocked", None)
         state.pop("blocked_criterion", None)
+        state.pop("verification", None)
+        state.pop("verification_checked_plan", None)
+        state.pop("requested_scenarios", None)
         state.update(issue=issue, prepared_revision=issue["revision"], reason=None, detail=None,
                      status="running", next="planner", checked={}, publications={}, assignment_index=0)
         if state["kind"] == "repository":
@@ -324,6 +477,9 @@ class Controller:
     def _resume(self, s):
         if not s["parent"]:
             interrupted_calls(self.store, s["id"])
+        if s["status"] in ("preparing", "preparation_failed"):
+            s = self._complete_preparation(s["id"])
+            return self._drive(s) if s["status"] == "running" else s
         if s.get("manifest", {}).get("policy") != "pinned-v1":
             raise ValueError("unrecognized snapshot policy; restore the original driver or migrate the checkpoint")
         if self.version != s["version"]:
@@ -422,6 +578,8 @@ class Controller:
             if not {s["repo"], s["detail"]["repository"]}.issubset(names):
                 raise ValueError("continuation must cover the saved assignment and dependency")
             existing = self.store.load(product_id)
+            if existing is None and (preparation := self.store.preparation(product_id)):
+                existing = preparation["state"]
             scope = digest(assignments)
             if existing:
                 bound = s.get("continuation_scope")
@@ -445,8 +603,9 @@ class Controller:
             saved = s.get("saved") or self._handoff(s)
             s.update(saved=saved, status="frozen", continuation=product_id, continuation_scope=scope)
             self.store.save(s)
-            product = self._new(product_id, "product", issue, assignments, handoff=saved, continued_from=run)
-            return self._drive(product)
+            product = self.begin(self._initial(product_id, "product", issue, assignments,
+                                               handoff=saved, continued_from=run))
+            return self._resume(product)
 
     def _step(self, s, node):
         s["turn"] += 1
@@ -521,7 +680,7 @@ class Controller:
             sources = {}
             names = list(s["manifest"]["members"]) if s["kind"] == "product" and s.get("prepared_revision") else [a["repo"] for a in s["assignments"]]
             for name in names:
-                tree = self.store.root / "git" / (s["parent"] or s["id"]) / name
+                tree = bare_path(self.store.root, s["parent"] or s["id"], name)
                 sha = s["initial_git"][name]
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
@@ -530,15 +689,21 @@ class Controller:
             checks = self.profile.get("integration", {}).get("evidence", {})
             configured["verification"] = {k: checks[k] for k in ("scenarios", "optional_scenarios", "instructions")
                                           if k in checks}
+            governed = verification.scenarios(s["issue"])
+            if governed:
+                configured["verification"]["scenarios"] = [name for name in checks.get("scenarios", [])
+                                                             if governed.get(name, {}).get("disposition") != "deferred"]
+                configured["verification"]["contract"] = s["issue"]["verification"]
             clauses = (s.get("contract") or s.get("plan") or {}).get("clauses", [])
             if checks.get("observation_marker_prefix") and clauses:
                 configured["verification"]["observation_markers"] = joint.observation_markers(
-                    checks["observation_marker_prefix"], clauses)
+                    checks["observation_marker_prefix"], clauses,
+                    {(v["criterion"], v["observation"]) for v in governed.values()})
         return dict(
             role=role,
             **configured,
             scope=s["kind"],
-            issue=s["issue"],
+            issue={k: v for k, v in s["issue"].items() if k != "local_bundle"},
             assignments=s["assignments"],
             candidate=s.get("sha"),
             plan=s.get("plan"),
@@ -579,6 +744,8 @@ class Controller:
             return
         schema = PRODUCT_PLAN if role == "planner" and s["kind"] == "product" else RESPONSES[role]
         shared = s["kind"] == "product" and s.get("prepared_revision")
+        if shared and role == "planner" and not self._verify_feasibility(s):
+            return
         if shared and role in ("planner", "plan_evaluator"):
             schema = planning.PROPOSAL if role == "planner" else planning.EVALUATION
         product_review = shared and role == "reviewer"
@@ -610,6 +777,7 @@ class Controller:
         product_planner = s["kind"] == "product" and role == "planner"
         if product_planner:
             request["timeout_seconds"] = 900
+        staged_evidence = {}
         with ExitStack() as stack:
             if s["kind"] == "repository":
                 repo = self._repo(s)
@@ -632,6 +800,18 @@ class Controller:
                     cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
                 else:
                     cwd = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                if shared and role in evidence.PLANNING_ROLES:
+                    figma_enabled = self.profile.get("requirements_sources", {}).get("figma_mcp") is True
+                    staged_evidence, problem = evidence.stage(
+                        s["issue"], cwd, self.store.root / "requirements" / s["id"], figma_enabled=figma_enabled
+                    )
+                    if problem:
+                        pause(s, "prepared_source_unavailable", role, {**problem, "action": evidence.SOURCE_ACTION})
+                        return
+                    if staged_evidence:
+                        request["requirement_evidence"] = staged_evidence
+                        request["instruction"] += ("\n\n" + evidence.SOURCE_INSTRUCTION + " "
+                                                   + evidence.SOURCE_ROLE_INSTRUCTIONS[role])
                 if shared:
                     sources = s["manifest"]["members"]
                     if product_review:
@@ -642,7 +822,7 @@ class Controller:
                             {c["repo"]: c["checked"] for c in self._members(s)}))
                     request["sources"] = {n: {"sha": m["sha"], "access": m["access"]} for n, m in sources.items()}
                     for name, member in sources.items():
-                        bare = self.store.root / "git" / s["id"] / name
+                        bare = bare_path(self.store.root, s["id"], name)
                         GitRepo(bare, bare).session_checkout(cwd / name, member["sha"])
                     if role == "plan_evaluator":
                         request["plan_diagnostics"] = planning.contract_errors(
@@ -659,6 +839,13 @@ class Controller:
                             self.store.save(s)
                         persist(call)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
+                        if shared and role in evidence.PLANNING_ROLES:
+                            if out["verdict"] in ("propose", "accept"):
+                                missing = evidence.unavailable(staged_evidence, out.get("inspected_sources", []))
+                                if missing:
+                                    out = {"verdict": "source_unavailable", "source": missing}
+                            if out["verdict"] == "source_unavailable" and out["source"] not in staged_evidence:
+                                raise ReportError("Report a source ID from requirement_evidence.")
                         if product_review:
                             acceptance.validate(self, s, out, cwd, sources)
                         if role == "requirements" and "evidence" in out and isinstance(out["evidence"], dict):
@@ -710,6 +897,10 @@ class Controller:
             else:
                 move(s, "executor")
             s.pop("choose_reuse")
+        elif verdict == "source_unavailable":
+            pause(s, "prepared_source_unavailable", role,
+                  {"source": out["source"], "reason": out.get("reason", "source_not_verified"),
+                   "action": evidence.SOURCE_ACTION})
         elif verdict == "contract_gap":
             pause(s, "contract_revision" if s["parent"] else "scope_decision", role,
                   {**out, "repository": s["repo"]})
@@ -875,6 +1066,8 @@ class Controller:
         if not self._fresh(s):
             return
         if s.get("prepared_revision"):
+            if not self._verify_feasibility(s, delegation=True):
+                return
             route, detail = delegation.wave(self, s)
             if route == "contract_revision":
                 if s.get("failed_contract") == s["contract"]["revision"]:
@@ -938,6 +1131,29 @@ class Controller:
             pause(s, child.get("reason") or "child_paused", "delegate", child["id"])
             return
         s["assignment_index"] += 1
+
+    def _verify_feasibility(self, state, *, delegation=False):
+        policies = self.profile.get("integration", {}).get("evidence", {}).get("scenario_policies")
+        if not policies and not state["issue"].get("verification"):
+            return True
+        current = (state.get("verification") or {}).get("revision") == state["prepared_revision"]
+        checked_plan = state.get("verification_checked_plan")
+        plan = (state.get("contract") or {}).get("revision")
+        if current and (not delegation or checked_plan == plan):
+            return True
+        stage = "before repository delegation" if delegation else "before product planning"
+        with self._operation(state, "command", "verification_feasibility", stage) as call:
+            bound, failures = verification.evaluate(self, state)
+            call["outcome"] = "blocked" if failures else "passed"
+        if failures:
+            state.pop("verification", None)
+            state.pop("verification_checked_plan", None)
+            pause(state, "verification_feasibility", "planner", {"failures": failures})
+            return False
+        state["verification"] = bound
+        if delegation:
+            state["verification_checked_plan"] = plan
+        return True
 
     @staticmethod
     def _command(argv, cwd, env):
@@ -1019,7 +1235,7 @@ class Controller:
                 for name, member in s["manifest"]["members"].items():
                     if name in trees:
                         continue
-                    path = self.store.root / "git" / s["id"] / name
+                    path = bare_path(self.store.root, s["id"], name)
                     sha = s.get("release_dependencies", {}).get(name, member["sha"])
                     tree = stack.enter_context(GitRepo(path, path).checkout(sha))
                     trees[name], revisions[name] = str(tree), git(tree, "rev-parse", "HEAD")

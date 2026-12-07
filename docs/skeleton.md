@@ -55,7 +55,7 @@ Claude Code 2.1.326 reported the configured model and effort on initialization a
 
 ## Role configuration
 
-The fixture installs ten editable TOMLs in `roles/`. Set `role_configs` in the profile to the directory with your own files. Each scope/role specifies its system prompt, tools and an ordered document list for every participating repository. An empty list is valid. Missing documents pause with their path and revision. Set `worker.kind` to `claude` to run the CLI adapter. The adapter requests safe mode, disables skills and hooks, and uses strict MCP configuration. Effective managed policies require a compatibility check under the target identity.
+The fixture installs ten editable TOMLs in `roles/`. Set `role_configs` in the profile to the directory with your own files. Each scope/role specifies its system prompt, tools and an ordered document list for every participating repository. An empty list is valid. Missing documents pause with their path and revision. Set `worker.kind` to `claude` to run the CLI adapter. The adapter requests safe mode and strict MCP configuration, with skills and hooks disabled. The two product planning roles use restricted mode for explicitly authorized Figma evidence. Effective managed policies require a compatibility check under the target identity.
 
 Each TOML also sets a versioned Claude `model` and an `effort`. The CLI receives both flags on first turns and resumed turns. Older role files inherit missing fields from the packaged role. The journal distinguishes configured settings, options sent to Claude and model IDs reported by Claude. Paired benchmarks explicitly pin both arms to the same settings.
 
@@ -80,12 +80,21 @@ A prepared product keeps one Claude conversation and working directory per role 
 
 ## Prepared story input
 
-Both CLI routes load `prepared/ISSUE.json`, or the file selected by `start --prepared FILE`. The file identifies the story and revision, requirements, criteria and approved decisions. A material question pauses the attempt and exposes its ID, criterion, source and blocked scope in status. Supply a revision with a relevant decision and the question ID in `resolves` using `resume RUN --prepared FILE`. The same revision can be delivered again. Legacy callers of the Python controller can still explicitly use the Jira port.
+The CLI loads one `prepared/ISSUE.json`, `prepared/ISSUE.yaml` or
+`prepared/ISSUE.yml`. Use `start --prepared FILE` to select an explicit file.
+The installer requires a single file declared in the profile manifest. Legacy
+JSON retains its existing schema and fingerprint. The [Purifier evidence
+handoff](product-planning-evidence-implementation.md#implemented-handoff)
+documents the YAML fields, attachment custody and Figma configuration. Use
+the product route when the input includes requirement sources that the two
+product planning roles must verify.
 
-The [Purifier handoff design](design.md#purifier-handoff) specifies the upstream
-YAML attachment. The [product planning evidence implementation plan](product-planning-evidence-implementation.md)
-covers Figma and screenshot access and the evidence checks before delegation.
-The current CLI reads a local prepared JSON file.
+A material question pauses the attempt and exposes its ID, criterion, source and
+blocked scope. Supply a revision with a relevant decision and the question ID in
+`resolves` using `resume RUN --prepared FILE`. An unavailable source can be
+restored by its pinned digest and retried with `resume RUN` or replaced before
+delegation through a new prepared revision. Previously captured Git revisions
+remain in use. Legacy Python controller callers can use the Jira port explicitly.
 
 ## Attempt snapshot
 
@@ -141,3 +150,10 @@ python -m devfactory.compare --demo "$pair/demo" --output "$pair/comparison.json
 For an authorized measured pair, pass `--spec FILE --output FILE`. The demo writes a working `spec.json`. Each specification supplies the installed profile, prepared story, writable targets, all exact Git revisions, route, model, effort, common tools and trusted Python acceptance oracle. The oracle reads `DEV_FACTORY_TREES` and exits zero for acceptance. Paths to the profile and oracle resolve from the specification. Set `mode` to `claude`, remove the scripted clean answer, and supply the agreed wall, call and four token-category limits. An optional `threshold` evaluates ratios for completed measured pairs. Use a full, immutable model identifier. The benchmark uses local delivery.
 
 The frozen oracle must first reproduce its expected failure on the starting tree. Set `oracle_baseline_exit` to the failure code for the target behavior. A passing baseline or a different outcome stops the comparison before either arm spends its budget. The runner randomizes and records the first arm. Set `first_arm` explicitly to reverse a previous pair. Each arm receives fresh repositories at the same revisions. The driver runs its normal graph. The clean arm uses one independent Claude Code session with the common tools and project rules. Both apply structured changes under the same file-edit policy and must pass the same frozen oracle. The report includes terminal status, wall time, union of timed checks, worker wait time, OS-reported peak resident size, calls, interventions, ordinary input, cache writes, cache reads and output tokens. Each evidence directory retains metered events and incremental Git bundles relative to the pinned bases. A hard time limit stops the arm. Reaching a token cap records the observed overshoot; a missing usage field is marked unknown and stops further model calls. The first call’s observed cache counters accompany the totals. Live worker calls count CLI invocations at the role boundary. The provider's underlying model-request count is unknown. A scripted pair measures the harness and makes no model requests.
+
+The offline prepared-context pair sends the same synthetic story to both product planning roles twice. The second arm removes exact duplicate description paragraphs. The report binds both arms to the same prepared story fingerprint, Git SHAs, configured models and efforts, and accepted plan. It reports the serialized story size and records provider metrics as unknown for the scripted workers.
+
+```sh
+pair=$(mktemp -d)
+python -m devfactory.compare --context-demo "$pair/demo" --output "$pair/context.json"
+```

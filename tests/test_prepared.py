@@ -23,7 +23,9 @@ class PreparedTests(unittest.TestCase):
             story["questions"] = [dict(criterion="AC1", evidence="conflicting copy", impact="material",
                                        request="Which copy?", assumption="Await resolution.")]
             path.write_text(json.dumps(story))
-            start = call("start","DEMO-1","--repo","web","--id","one",expected=2)
+            accepted = call("start", "DEMO-1", "--repo", "web", "--id", "one")
+            self.assertEqual(accepted["status"], "preparing")
+            start = call("wait", "one", expected=2)
             question = start["blocked"]["id"]
             self.assertEqual(start["reason"],"requirements_conflict")
             other = {**story, "questions":[], "key":"DEMO-2"}

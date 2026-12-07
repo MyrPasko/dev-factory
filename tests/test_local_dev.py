@@ -1,10 +1,13 @@
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -143,3 +146,72 @@ class LocalDevTests(unittest.TestCase):
         (self.root / "profiles" / sha / "profile.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "asset changed"):
             operator.bound_profile(self.root, deployment, self.issue)
+
+
+    def install_operator(self):
+        names = ["profile.json", "scripts.json", "prepared/DEMO-1.json",
+                 *[str(f.relative_to(self.fixture)) for f in (self.fixture / "roles").glob("*.toml")]]
+        manifest = self.fixture / "profile-manifest.json"
+        manifest.write_text(json.dumps({"files": {name: preflight.checksum(self.fixture / name) for name in names}}))
+        profile = preflight.checksum(manifest)
+        local_dev = self.root / "local-dev"
+        runtime = local_dev / "local-devfactory" / "v2"
+        preflight.install(self.fixture, runtime / "profiles" / profile)
+        release = "a" * 40
+        interpreter = runtime / "releases" / release / "venv"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(sys.prefix, target_is_directory=True)
+        deployment = dict(issue=self.issue, release=release, profile=profile,
+                          fingerprint=PreparedStory.model_validate(self.story).snapshot(self.issue)["fingerprint"])
+        operator.record(runtime / "deployments" / (self.issue + ".json"), deployment)
+        driver = runtime / "driver"
+        shutil.copy2(Path(__file__).resolve().parents[1] / "scripts" / "local-dev-driver", driver)
+        return local_dev, runtime, driver
+
+    def test_operator_scenario_preserves_wait_pause_after_export_and_tracks_identities(self):
+        self.story["questions"] = [dict(criterion="AC1", evidence="conflicting copy", impact="material",
+                                        request="Which copy?", assumption="Await resolution.")]
+        (self.fixture / "prepared" / (self.issue + ".json")).write_text(json.dumps(self.story))
+        local_dev, runtime, driver = self.install_operator()
+        docs = (Path(__file__).resolve().parents[1] / "docs" / "local-dev.md").read_text()
+        scenario = next(block.split("```", 1)[0] for block in docs.split("```sh\n")
+                        if "wait_status=0" in block)
+        actor = str(uuid.uuid4())
+        result = subprocess.run(["sh", "-c", scenario], cwd=local_dev,
+                                env={**os.environ, "CLAUDE_CODE_SESSION_ID": actor},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        attempt = runtime / "attempts" / self.issue / "pilot-02"
+        self.assertEqual(json.loads((attempt / "launch.json").read_text())["operator_session"], actor)
+        evidence = json.loads((attempt / "state" / "logs" / "pilot-02" / "evidence.json").read_text())
+        self.assertEqual(evidence["summary"]["status"], "paused")
+        self.assertEqual(evidence["summary"]["exit_code"], 2)
+        self.assertEqual(evidence["summary"]["provenance"]["operator"], "operator.jsonl")
+        observer = str(uuid.uuid4())
+        status = subprocess.run([driver, "status", self.issue, "pilot-02", "--operator-session", observer,
+                                 "--background-id", "background-job-7"], check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(status.stdout)["operator"]["monitor"]["workflow_status"], "paused")
+        events = [json.loads(line) for line in (attempt / "operator.jsonl").read_text().splitlines()]
+        wait = next(event for event in events if event["action"] == "wait" and event["outcome"] == "returned")
+        self.assertEqual((wait["code"], wait["operator_session"], wait["run"]), (2, actor, "pilot-02"))
+        self.assertEqual((events[-1]["operator_session"], events[-1]["acting_session"], events[-1]["background_id"]),
+                         (actor, observer, "background-job-7"))
+
+    def test_operator_distinguishes_rejection_interruption_and_lost_monitor(self):
+        _, runtime, driver = self.install_operator()
+        rejected = subprocess.run([driver, "wait", self.issue, "unknown"], capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 1)
+        journal = runtime / "diagnostics" / self.issue / "operator.jsonl"
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        self.assertEqual([(e["action"], e["outcome"], e["run"]) for e in events],
+                         [("wait", "rejected", "unknown")])
+        attempt = self.root / "synthetic-operator"
+        identity = {"request_id": str(uuid.uuid4())}
+        with self.assertRaises(KeyboardInterrupt):
+            with operator.observe_request(attempt, "wait", "one", identity):
+                self.assertEqual(operator.last_requests(attempt)["monitor"]["outcome"], "in_flight")
+                raise KeyboardInterrupt
+        self.assertEqual(operator.last_requests(attempt)["monitor"]["code"], 130)
+        self.assertEqual(operator.last_requests(attempt)["monitor"]["outcome"], "interrupted")
+        operator.operator_event(attempt, "wait", "one", "requested", request_id=str(uuid.uuid4()))
+        self.assertEqual(operator.last_requests(attempt)["monitor"]["outcome"], "observation_lost")

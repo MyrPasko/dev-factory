@@ -1,5 +1,6 @@
 import json
 from .journal import active, persist
+from .requirements_sources import EvidenceAccess, FIGMA_SERVER, FIGMA_TOOLS, PLANNING_ROLES, unavailable
 from .worker_stream import invoke
 
 
@@ -28,6 +29,11 @@ class ClaudeWorker:
             "required": ["response"],
             "additionalProperties": False,
         }
+        evidence = request.get("requirement_evidence", {}) if request.get("scope") == "product" and role in PLANNING_ROLES else {}
+        figma = any(source.get("live") for source in evidence.values())
+        builtins = request.get("tools", ["Read", "Glob", "Grep", "StructuredOutput"])
+        if figma:
+            builtins = [name for name in builtins if name in {"Read", "Glob", "Grep", "StructuredOutput"}]
         args = [
             self.executable,
             "-p",
@@ -37,16 +43,19 @@ class ClaudeWorker:
             "--json-schema",
             json.dumps(schema),
             *self._session_args(request.get("session")),
-            "--safe-mode",
+            "--restricted" if figma else "--safe-mode",
             "--strict-mcp-config",
             "--system-prompt", request["instruction"],
             "--disable-slash-commands",
-            "--tools", ",".join(request.get("tools", ["Read", "Glob", "Grep", "StructuredOutput"])),
+            "--tools", ",".join(builtins),
             "--permission-mode",
             "dontAsk",
             "--settings",
             json.dumps({"disableAllHooks": True}),
         ]
+        if figma:
+            config = {"mcpServers": {"figma": {"type": "http", "url": FIGMA_SERVER}}}
+            args.extend(["--mcp-config", json.dumps(config), "--allowedTools", ",".join(FIGMA_TOOLS)])
         # A controlled comparison pins both arms to the same model and effort.
         model = self.model or request.get("model")
         effort = self.effort or request.get("effort")
@@ -57,23 +66,41 @@ class ClaudeWorker:
         call = active.get()
         if call is not None:
             call.update(requested_model=model, requested_effort=effort)
+            if figma:
+                call.update(mcp_mode="restricted", allowed_figma_tools=list(FIGMA_TOOLS))
             persist(call)
         payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session", "model", "effort")}
         session = request.get("session") or {}
         timeout = request.get("timeout_seconds", self.timeout)
-        tools = args[args.index("--tools") + 1].split(",")
+        tools = [*builtins, *(FIGMA_TOOLS if figma else ())]
+        access = EvidenceAccess(evidence, checkout) if evidence else None
+        observation = {"observer": access.observe} if access else {}
         delta = {k: v for k, v in payload.items() if k not in ("context", "prior")}
         resume = session.get("resume", False)
         code, envelope, missing = invoke(args, delta if resume else payload, checkout, timeout, tools,
-                                         "resume" if resume else "new")
+                                         "resume" if resume else "new", **observation)
         # A previous process may have died before the CLI persisted its first turn.
         if code and resume and missing:
             args[args.index("--resume")] = "--session-id"
-            code, envelope, _ = invoke(args, payload, checkout, timeout, tools, "session_recovery")
+            code, envelope, _ = invoke(args, payload, checkout, timeout, tools, "session_recovery", **observation)
         if code:
+            blocker = access.figma_blocker() if access else None
+            if blocker:
+                return blocker
             raise RuntimeError(f"worker exited with status {code}")
         if envelope is None:
             raise json.JSONDecodeError("worker omitted its JSON result", "", 0)
         if envelope.get("is_error") or envelope.get("subtype") != "success":
             raise RuntimeError("unsuccessful CLI result")
-        return envelope["structured_output"]["response"]
+        response = envelope["structured_output"]["response"]
+        if access and call is not None:
+            call["observed_requirement_sources"] = sorted(access.observed)
+            persist(call)
+        if access and isinstance(response, dict) and response.get("verdict") in ("propose", "accept"):
+            blocker = access.figma_blocker()
+            if blocker:
+                return blocker
+            missing = unavailable(evidence, access.observed)
+            if missing:
+                return {"verdict": "source_unavailable", "source": missing}
+        return response

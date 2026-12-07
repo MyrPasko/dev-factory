@@ -10,12 +10,14 @@ from pathlib import Path
 from .adapters import git
 from .contracts import digest
 from .measure import measure
+from .verification import check_receipt, gate_inputs, scenarios as governed_scenarios
 
 
-def observation_markers(prefix, clauses):
-    return {clause["criterion"]: {
+def observation_markers(prefix, clauses, governed=()):
+    markers = {clause["criterion"]: {
         fact: prefix + hashlib.sha256((clause["criterion"] + "\n" + fact).encode("utf-8")).hexdigest()[:12]
-        for fact in clause["observations"]} for clause in clauses}
+        for fact in clause["observations"] if (clause["criterion"], fact) not in governed} for clause in clauses}
+    return {criterion: facts for criterion, facts in markers.items() if facts}
 
 
 def file_digest(directory, name):
@@ -36,6 +38,11 @@ def accept_report(report, expected, spec, directory):
     if (len(observed) != len(rows) or set(observed) != set(expected["scenarios"])
             or any(r["passed"] is not True or not isinstance(r.get("facts"), dict) or not r["facts"] for r in rows)):
         raise ValueError("missing, duplicated or unsuccessful named scenario")
+    verification = expected.get("verification")
+    if verification:
+        if report.get("verification_binding") != expected["verification_binding"]:
+            raise ValueError("reported verification revision differs from the gate input")
+        check_receipt(observed, verification)
     packages = report.get("packages", {})
     if set(packages) != set(spec.get("packages", {})):
         raise ValueError("package inventory mismatch")
@@ -63,7 +70,10 @@ def accept_report(report, expected, spec, directory):
         if (item["sha"] != expected["revisions"][repo] or not running or item["built"] != running
                 or item["running"] != running):
             raise ValueError(f"running image identity mismatch for {repo}")
-    return {"environment": report["environment"], "scenarios": observed, "packages": packages, "images": images}
+    result = {"environment": report["environment"], "scenarios": observed, "packages": packages, "images": images}
+    if verification:
+        result["verification"] = verification
+    return result
 
 
 def collision(controller, state, children, rules):
@@ -91,9 +101,18 @@ def run(controller, state, trees, revisions, children, cfg):
     spec = cfg["evidence"]
     scenarios = list(dict.fromkeys([*spec["scenarios"], *state.get("requested_scenarios", [])]))
     expected = {"revisions": revisions, "contract": state["contract"]["revision"], "scenarios": scenarios}
-    failure = collision(controller, state, children, spec.get("unique_keys", []))
     result = {"name": "integration", "revisions": {n: revisions[n] for n in children},
               "inputs": expected, "passed": False}
+    try:
+        verification = gate_inputs(controller, state, trees, revisions, cfg)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        diagnostic = str(exc) if type(exc) is ValueError else "Verification inputs unavailable at the joint gate."
+        return {**result, "failure": {"kind": "evidence", "diagnostic": diagnostic}}
+    deferred = verification["deferred"] if verification else {}
+    if verification:
+        expected.update(verification=verification, verification_binding=digest(verification),
+                        scenarios=[name for name in scenarios if name not in deferred])
+    failure = collision(controller, state, children, spec.get("unique_keys", []))
     if failure:
         return {**result, "failure": failure}
     with tempfile.TemporaryDirectory() as tmp:
@@ -103,7 +122,9 @@ def run(controller, state, trees, revisions, children, cfg):
         observations = {c["criterion"]: c["observations"] for c in state["contract"]["clauses"]}
         inputs = {**expected, "snapshot": state["manifest"], "observations": observations}
         if spec.get("observation_marker_prefix"):
-            inputs["observation_markers"] = observation_markers(spec["observation_marker_prefix"], state["contract"]["clauses"])
+            inputs["observation_markers"] = observation_markers(
+                spec["observation_marker_prefix"], state["contract"]["clauses"],
+                {(v["criterion"], v["observation"]) for v in governed_scenarios(state["issue"]).values()})
         manifest.write_text(json.dumps(inputs))
         env = dict(os.environ, DEV_FACTORY_TREES=json.dumps(trees), DEV_FACTORY_INPUT=str(manifest),
                    DEV_FACTORY_REPORT=str(report), DEV_FACTORY_ARTIFACTS=tmp)
