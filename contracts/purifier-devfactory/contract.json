@@ -1,0 +1,49 @@
+{
+  "id": "purifier-devfactory-handoff",
+  "status": "draft",
+  "recorded_on": "2026-12-08",
+  "wire_formats": {
+    "analysis": null,
+    "run_scope_replan": null
+  },
+  "artifacts": {
+    "analysis": {
+      "producer": "purifier",
+      "required": true,
+      "contents": [
+        "requirement_items",
+        "findings_and_sources",
+        "po_decisions",
+        "developer_compromises_if_any",
+        "open_questions_and_blockers",
+        "requirements_readiness"
+      ]
+    },
+    "run_scope_replan": {
+      "producer": "purifier",
+      "required": false,
+      "publication_condition": "explicit_human_developer_decision",
+      "references": [
+        "analysis_artifact",
+        "affected_requirement_ids",
+        "addressed_blocker_ids"
+      ],
+      "contains_only_adopted_decisions": true
+    }
+  },
+  "consumer_rules": {
+    "normal_start_applies_published_replan": true,
+    "second_developer_confirmation": false,
+    "uncovered_blockers": "remain_blocking",
+    "invalid_or_ambiguous_handoff": "reject_before_git_snapshots",
+    "pin_exact_artifacts_to_run": true
+  },
+  "open_decisions": [
+    "analysis_wire_format_and_filename",
+    "replan_wire_fields_and_actions",
+    "jira_publication_and_freshness_binding",
+    "verification_scenario_statuses",
+    "pr_and_release_policy",
+    "paused_run_revision_handling"
+  ]
+}

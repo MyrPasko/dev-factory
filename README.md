@@ -54,6 +54,7 @@ demo records synthetic timings and resource usage.
 | Set up a checkout, change files or deliver a PR | [Contributing](CONTRIBUTING.md) |
 | Work as a coding agent | [Agent instructions](AGENTS.md) |
 | Understand the broader intended workflow | [Workflow design](docs/design.md) |
+| Compare the draft Purifier handoff and planned Run Scope Replan | [Shared contract reference](contracts/purifier-devfactory/README.md) |
 
 ## Public repository boundary
 

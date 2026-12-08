@@ -12,6 +12,7 @@ workflow or skeleton tasks, also read [docs/design.md](docs/design.md).
 | What workflow is intended? | `docs/design.md`; proposed behavior requires implementation and verification |
 | How are changes delivered? | `CONTRIBUTING.md`, the current task's authorization and active GitHub rules |
 | What does an integration need? | The authorized target's own instructions, current configuration and evidence |
+| What is agreed for the future Purifier handoff? | [Shared contract reference](contracts/purifier-devfactory/README.md); its wire formats remain draft, while code and tests establish current behavior |
 
 Local notes and earlier observations can supply context. Revalidate them before
 using them as claims about the current repository or a live system.

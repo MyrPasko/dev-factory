@@ -95,6 +95,11 @@ Developer compromise explicitly recorded in that input takes precedence over
 contradictory story text, designs, screenshots and other evidence on the point it
 resolves until a new prepared revision records a superseding PO decision.
 
+The [draft shared handoff contract](../contracts/purifier-devfactory/README.md)
+records the proposed full-analysis artifact and optional human-approved Run
+Scope Replan. It does not change the implemented prepared-input format or
+establish direct compatibility with the current external Purifier skill.
+
 ## Product Planner evidence
 
 The Product Planner reads the Purifier YAML, opens linked Figma nodes for
