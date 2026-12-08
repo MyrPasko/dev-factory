@@ -32,3 +32,7 @@ using them as claims about the current repository or a live system.
   checks established by the actual toolchain and report what was exercised.
 - Keep implementation claims in the README aligned with executable evidence.
   Distinguish a simulated integration from a live compatibility check.
+- After a material Purifier–Dev Factory handoff discussion, update
+  [the shared decision log](contracts/purifier-devfactory/DECISIONS.md) in English.
+  Record accepted, open and superseded decisions separately; update
+  `contract.json` when an accepted invariant changes.
