@@ -2,6 +2,7 @@
   "id": "purifier-devfactory-handoff",
   "status": "draft",
   "recorded_on": "2026-12-08",
+  "decision_log": "DECISIONS.md",
   "wire_formats": {
     "analysis": null,
     "run_scope_replan": null
@@ -20,6 +21,7 @@
       ]
     },
     "run_scope_replan": {
+      "name": "Run Scope Replan",
       "producer": "purifier",
       "required": false,
       "publication_condition": "explicit_human_developer_decision",
@@ -34,6 +36,8 @@
   "consumer_rules": {
     "normal_start_applies_published_replan": true,
     "second_developer_confirmation": false,
+    "requirements_readiness_separate_from_run_readiness": true,
+    "analysis_ready_may_have_implementation_prerequisite": true,
     "uncovered_blockers": "remain_blocking",
     "invalid_or_ambiguous_handoff": "reject_before_git_snapshots",
     "pin_exact_artifacts_to_run": true

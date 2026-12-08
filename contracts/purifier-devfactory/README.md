@@ -5,6 +5,8 @@ handoff decisions agreed so far. [contract.json](contract.json) is the compact
 machine-readable decision record. It is **not** a YAML wire schema, runtime
 configuration, or evidence that either project implements the target handoff.
 Keep the wire formats unset until both sides agree on them.
+Read the [decision log](DECISIONS.md) for accepted, open, and superseded
+decisions before changing either side of the handoff.
 
 The contract stays at this path when Purifier moves from its temporary Claude
 Code skill into an independent LangGraph project in this repository. Until then,
@@ -45,12 +47,12 @@ when the wire formats and conformance tests are added. See the
 
 ## Read-only comparison for the current Purifier skill
 
-When asked to compare Purifier with Dev Factory, read this file and
-[contract.json](contract.json), then inspect the Purifier publisher and a
-synthetic or explicitly authorized output. Report each agreed rule as
-`matches`, `contradicts`, or `not verifiable`, with the file and field that
-support the verdict. Always report the wire formats as **not yet agreed** while
-`wire_formats` contains `null`. Do not turn a draft rule into a claim of runtime
+When asked to compare Purifier with Dev Factory, read this file,
+[contract.json](contract.json), and [DECISIONS.md](DECISIONS.md), then inspect
+the Purifier publisher and a synthetic or explicitly authorized output.
+Report each agreed rule as `matches`, `contradicts`, or `not verifiable`, citing
+the supporting file and field. Always report the wire formats as **not yet
+agreed** while `wire_formats` contains `null`. Do not turn a draft rule into a claim of runtime
 compatibility. Do not edit the other project as part of this comparison.
 
 After the wire formats are agreed, add versioned schemas and synthetic fixtures
@@ -65,6 +67,8 @@ Purifier starts publishing a new format.
 - [docs/design.md](../../docs/design.md) records intended workflow behavior.
 - This directory records the **shared handoff draft**. The private v3 discussion
   notes provide rationale, not a second machine contract.
+- [DECISIONS.md](DECISIONS.md) records the dated decision history and must be
+  updated after a material agreement or correction.
 - Change `contract.json` and this README together in one PR. Review changes
   from both the Purifier and Dev Factory perspectives. Do not mark a wire
   format agreed until schemas, examples, compatibility policy, and both
