@@ -90,6 +90,17 @@ class BrowserMonitorTests(unittest.TestCase):
         self.assertEqual(view["nodes"], {"snapshot": "paused"})
         self.assertEqual(view["current"], "snapshot")
 
+    def test_terminal_handoff_marks_the_final_executed_step_done(self):
+        state = self.save("demo", "product", status="done", next="__end__")
+        self.call("demo", "publish", outcome="__end__")
+        self.store.event({**state, "turn": 1, "version": "fixture"}, "publish", "__end__",
+                         "checkpoint/demo/publish")
+        view = self.view.payload(-1)
+        self.assertEqual(view["root"]["nodes"]["publish"], "done")
+        self.assertEqual(view["root"]["nodes"]["end"], "done")
+        self.assertEqual(view["root"]["edges"], [["publish", "end", 1]])
+        self.assertEqual(view["operations"][0]["outcome"], "__end__")
+
     def test_missing_database_is_waiting_without_creating_a_file(self):
         directory = self.profile / "unregistered"
         observation = Observation(directory, "absent")

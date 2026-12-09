@@ -14,6 +14,7 @@ ROOT = Path(__file__).parent
 TOPOLOGY = json.loads((ROOT / "topology.json").read_text())
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 CODE = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]{0,79}")
+OUTCOME = re.compile(r"(?:[A-Za-z][A-Za-z0-9_:.-]{0,79}|__end__)")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.: -]{0,95}")
 DECISIONS = {
     "assignment_decision", "contract_revision", "developer_decision", "purifier_decision",
@@ -61,7 +62,7 @@ def operation(identity, row):
     entry = {
         "id": identity, "attempt": row.get("attempt") or row["run"],
         "kind": kind, "name": safe(row.get("name"), LABEL, kind),
-        "outcome": safe(row.get("outcome"), CODE, "unknown"),
+        "outcome": safe(row.get("outcome"), OUTCOME, "unknown"),
     }
     for field in ("parent", "pid", "controller_pid", "exit"):
         if type(row.get(field)) is int:
@@ -135,7 +136,7 @@ class Observation:
                 updated = True
         for cursor, run, step, outcome, evidence in events:
             self.event_cursor = cursor
-            if not evidence.startswith("checkpoint/") or not safe(step, CODE) or not safe(outcome, CODE):
+            if not evidence.startswith("checkpoint/") or not safe(step, CODE) or not safe(outcome, OUTCOME):
                 continue
             self.last_steps.setdefault(run, {})[step] = outcome
             self.last_event[run] = (step, outcome)
