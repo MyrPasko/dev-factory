@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from devfactory.adapters import GitRepo, git, ref
+from devfactory.adapters import GitCommandError, GitRepo, git, ref
 from devfactory.cli import build
 from devfactory.contracts import Changes
 from devfactory.edits import InvalidBatch
@@ -70,6 +70,31 @@ class EditTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(InvalidBatch):
                     repo.apply(state["branch"], tip, [{"path": "view.py", "content": invalid}], "invalid")
             self.assertEqual(ref(repo.path, state["branch"]), tip)
+
+    def test_updates_tracked_files_below_ignored_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            seed = root / "web"
+            existing = "specs/browser.test.ts"
+            new = "specs/new.test.ts"
+            (seed / "specs").mkdir()
+            (seed / existing).write_text("export const expected = 1;\n")
+            (seed / ".gitignore").write_text("/specs/\n")
+            git(seed, "add", ".gitignore")
+            git(seed, "add", "--force", "--", existing)
+            git(seed, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "Track approved browser scenario")
+            repo = GitRepo(root / "probe.git", seed)
+            base = repo.start("probe", git(seed, "rev-parse", "HEAD"))
+            edit = {"path": existing, "content": "export const expected = 2;\n"}
+            tip = repo.apply("probe", base, [edit], "update-browser-scenario")
+            self.assertEqual(repo.baseline_text(tip, [existing]), {existing: edit["content"]})
+            with self.assertRaises(GitCommandError):
+                repo.apply("probe", tip, [
+                    {"path": existing, "content": "export const expected = 3;\n"},
+                    {"path": new, "content": "export const expected = 4;\n"},
+                ], "add-ignored-scenario")
+            self.assertEqual(ref(repo.path, "probe"), tip)
 
     def test_locale_keys_preserve_existing_members_and_reject_duplicates_atomically(self):
         with tempfile.TemporaryDirectory() as tmp:
