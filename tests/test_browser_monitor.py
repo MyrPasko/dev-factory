@@ -1,0 +1,97 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from devfactory.store import Store
+from monitor.observe import Observation
+
+
+class BrowserMonitorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.profile = Path(self.temp.name)
+        self.store = Store(self.profile / "state")
+        self.addCleanup(self.store.close_thread)
+        self.view = Observation(self.profile, "demo")
+
+    def save(self, run, kind="repository", **options):
+        state = dict(id=run, kind=kind, status="running", manifest={}, next="planner",
+                     key="DEMO-1", issue={"body": "private issue canary"})
+        state.update(options)
+        self.store.save(state)
+        return state
+
+    def call(self, attempt, name, outcome="running", **fields):
+        entry = dict(run="demo", attempt=attempt, kind="step", name=name, outcome=outcome,
+                     argv=["private process canary"])
+        entry.update(fields)
+        cursor = self.store.db.execute("INSERT INTO calls(run,body) VALUES(?,?)", ("demo", json.dumps(entry)))
+        return cursor.lastrowid, entry
+
+    def test_projects_concurrent_children_and_preserves_a_waiting_dependency(self):
+        web, api, api_tests = (f"demo~repo~{name}" for name in ("web", "api", "api-tests"))
+        self.save("demo", "product", next="delegate", assignments=[
+            {"repo": "web"}, {"repo": "api"},
+            {"repo": "api-tests", "inputs": {"artifacts": {"api": ["private artifact"]}}, "requires": ["web"]},
+        ])
+        for child in (web, api, api_tests):
+            self.save(child, parent="demo", repo=child.split("~")[-1])
+        delegate, _ = self.call("demo", "delegate")
+        web_step, _ = self.call(web, "reviewer", parent=delegate)
+        api_step, api_row = self.call(api, "unit", parent=delegate)
+        with self.store.exclusive("demo"), self.store.exclusive(web), self.store.exclusive(api):
+            first = self.view.payload(-1)
+            self.assertTrue(first["reset"])
+            self.assertEqual(first["root"]["current"], "delegate")
+            self.assertEqual([row["current"] for row in first["branches"]], ["reviewer", "unit", None])
+            self.assertEqual(first["branches"][-1]["status"], "waiting")
+            self.assertEqual(first["branches"][-1]["requires"], ["api", "web"])
+            self.assertEqual([row["id"] for row in first["operations"]], [delegate, web_step, api_step])
+            self.assertNotIn("private", json.dumps(first))
+            self.assertIsNone(self.view.payload(first["revision"]))
+            api_row.update(outcome="operation_failed", exit=1)
+            self.store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(api_row), api_step))
+            api_state = self.save(api, parent="demo", repo="api", status="paused", reason="operation_failed")
+            self.store.event({**api_state, "turn": 1, "version": "fixture"}, "unit", "operation_failed",
+                             f"checkpoint/{api}/unit")
+            delta = self.view.payload(first["revision"])
+            self.assertFalse(delta["reset"])
+            self.assertEqual(delta["branches"][1]["nodes"]["unit"], "alarm")
+            self.assertEqual([row["id"] for row in delta["operations"]], [api_step])
+        self.assertEqual(self.view.payload(delta["revision"])["root"]["status"], "interrupted")
+
+    def test_active_edge_requires_a_handoff_within_the_same_drive(self):
+        root = self.save("demo", "product", next="planner")
+        drive, _ = self.call("demo", "drive", kind="controller")
+        self.call("demo", "plan_evaluator", outcome="planner", parent=drive)
+        self.store.event({**root, "turn": 1, "version": "fixture"}, "plan_evaluator", "planner",
+                         "checkpoint/demo/plan_evaluator")
+        moved, entry = self.call("demo", "planner", parent=drive)
+        with self.store.exclusive("demo"):
+            first = self.view.payload(-1)
+            self.assertEqual(first["root"]["incoming"], ["plan_evaluator", "planner"])
+            self.assertEqual(first["root"]["edges"], [["plan_evaluator", "planner", 1]])
+            entry["outcome"] = "observation_lost"
+            self.store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(entry), moved))
+            # A separate drive can start in the same position after a manual resume.
+            resumed, _ = self.call("demo", "drive", kind="controller")
+            self.call("demo", "planner", parent=resumed)
+            again = Observation(self.profile, "demo").payload(-1)
+            self.assertIsNone(again["root"]["incoming"])
+            self.assertEqual(again["root"]["current"], "planner")
+
+    def test_preparation_pause_has_no_active_planner(self):
+        state = dict(id="demo", kind="product", status="paused", retry="planner",
+                     next="__end__", reason="purifier_decision")
+        self.store.save_preparation({"state": state})
+        view = self.view.payload(-1)["root"]
+        self.assertEqual(view["nodes"], {"snapshot": "paused"})
+        self.assertEqual(view["current"], "snapshot")
+
+    def test_missing_database_is_waiting_without_creating_a_file(self):
+        directory = self.profile / "unregistered"
+        observation = Observation(directory, "absent")
+        self.assertEqual(observation.payload(-1)["root"]["status"], "waiting")
+        self.assertFalse(directory.exists())
