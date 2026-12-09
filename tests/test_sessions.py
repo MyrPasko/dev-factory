@@ -21,23 +21,23 @@ class SessionTests(unittest.TestCase):
         def stop(role, request, path):
             seen.append(request["timeout_seconds"])
             if len(seen) == 1:
-                raise subprocess.TimeoutExpired("worker", 900)
+                raise subprocess.TimeoutExpired("worker", request["timeout_seconds"])
             raise KeyboardInterrupt()
         with patch.object(first.worker, "run", stop), self.assertRaises(KeyboardInterrupt):
             first.start("DEMO-1", self.assignments, product=True, run="retry")
         self.assertEqual(first.status("retry")["planner_timeouts"], 1)
         second = build(self.root)
-        with patch.object(second.worker, "run", side_effect=subprocess.TimeoutExpired("worker", 900)):
+        with patch.object(second.worker, "run", side_effect=subprocess.TimeoutExpired("worker", 3600)):
             state = second.resume("retry")
         self.assertEqual(state["reason"], "product_planner_timeout")
         self.assertEqual(second.resume("retry")["planner_timeouts"], 2)
-        self.assertEqual(seen, [900, 900])
+        self.assertEqual(seen, [3600, 3600])
         third = build(self.root)
         original = third.worker.run
         def recover(role, request, path):
             if role == "planner" and request["scope"] == "product" and not getattr(recover, "failed", False):
                 recover.failed = True
-                raise subprocess.TimeoutExpired("worker", 900)
+                raise subprocess.TimeoutExpired("worker", request["timeout_seconds"])
             return original(role, request, path)
         with patch.object(third.worker, "run", recover):
             result = third.start("DEMO-1", self.assignments, product=True, run="recover")

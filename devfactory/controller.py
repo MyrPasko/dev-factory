@@ -878,7 +878,7 @@ class Controller:
         session = self._session(s, role, review_identity)
         product_planner = s["kind"] == "product" and role == "planner"
         if product_planner:
-            request["timeout_seconds"] = 900
+            request["timeout_seconds"] = 3600
         staged_evidence = {}
         with ExitStack() as stack:
             if s["kind"] == "repository":
