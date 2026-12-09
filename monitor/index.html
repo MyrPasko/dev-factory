@@ -33,14 +33,16 @@
         <button type="button" id="fit">Fit</button>
       </div>
     </div>
-    <div id="viewport" role="group" aria-label="Live workflow and repository graphs" aria-describedby="gesture">
-      <div id="world"><svg id="edges" aria-label="Workflow transitions"></svg><div id="nodes"></div></div>
+    <div id="viewport" role="group" tabindex="0" aria-label="Live workflow and repository graphs" aria-describedby="gesture">
+      <div id="scroll-area">
+        <div id="world"><svg id="edges" aria-label="Workflow transitions"></svg><div id="nodes"></div></div>
+      </div>
     </div>
     <div class="legend">
       <span data-tone="active">● Active</span><span data-tone="done">✓ Done</span>
       <span data-tone="wait">◇ Waiting</span><span data-tone="return">↶ Return path</span>
       <span data-tone="paused">Ⅱ Paused</span><span data-tone="alarm">! Failed</span>
-      <span id="gesture">Ctrl + scroll to zoom · Drag background to pan</span>
+      <span id="gesture">Scroll to pan · Shift + scroll sideways · Ctrl + scroll to zoom</span>
     </div>
     <section class="inspector" aria-label="Run evidence">
       <div class="inspector-header"><h2 id="detail-title">Run processes</h2><button id="all" type="button">All processes</button></div>

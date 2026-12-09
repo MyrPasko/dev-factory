@@ -39,8 +39,9 @@ class BrowserMonitorTests(unittest.TestCase):
         for child in (web, api, api_tests):
             self.save(child, parent="demo", repo=child.split("~")[-1])
         delegate, _ = self.call("demo", "delegate")
-        web_step, _ = self.call(web, "reviewer", parent=delegate)
-        api_step, api_row = self.call(api, "unit", parent=delegate)
+        prior_step, _ = self.call(api, "unit", "executor", duration_ns=9_000_000_000)
+        web_step, _ = self.call(web, "reviewer", parent=delegate, started_ns=1_000_000_000)
+        api_step, api_row = self.call(api, "unit", parent=delegate, started_ns=2_000_000_000)
         with self.store.exclusive("demo"), self.store.exclusive(web), self.store.exclusive(api):
             first = self.view.payload(-1)
             self.assertTrue(first["reset"])
@@ -48,10 +49,13 @@ class BrowserMonitorTests(unittest.TestCase):
             self.assertEqual([row["current"] for row in first["branches"]], ["reviewer", "unit", None])
             self.assertEqual(first["branches"][-1]["status"], "waiting")
             self.assertEqual(first["branches"][-1]["requires"], ["api", "web"])
-            self.assertEqual([row["id"] for row in first["operations"]], [delegate, web_step, api_step])
+            self.assertEqual([row["id"] for row in first["operations"]], [delegate, prior_step, web_step, api_step])
+            self.assertEqual(first["branches"][0]["timings"], {"reviewer": {"started_ms": 1000}})
+            self.assertEqual(first["branches"][1]["timings"], {"unit": {"started_ms": 2000}})
+            self.assertEqual(first["branches"][2]["timings"], {})
             self.assertNotIn("private", json.dumps(first))
             self.assertIsNone(self.view.payload(first["revision"]))
-            api_row.update(outcome="operation_failed", exit=1)
+            api_row.update(outcome="operation_failed", exit=1, duration_ns=4_500_000_000)
             self.store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(api_row), api_step))
             api_state = self.save(api, parent="demo", repo="api", status="paused", reason="operation_failed")
             self.store.event({**api_state, "turn": 1, "version": "fixture"}, "unit", "operation_failed",
@@ -59,8 +63,11 @@ class BrowserMonitorTests(unittest.TestCase):
             delta = self.view.payload(first["revision"])
             self.assertFalse(delta["reset"])
             self.assertEqual(delta["branches"][1]["nodes"]["unit"], "alarm")
+            self.assertEqual(delta["branches"][1]["timings"], {"unit": {"duration_ms": 4500}})
             self.assertEqual([row["id"] for row in delta["operations"]], [api_step])
-        self.assertEqual(self.view.payload(delta["revision"])["root"]["status"], "interrupted")
+        interrupted = self.view.payload(delta["revision"])
+        self.assertEqual(interrupted["root"]["status"], "interrupted")
+        self.assertEqual(interrupted["branches"][0]["timings"], {})
 
     def test_active_edge_requires_a_handoff_within_the_same_drive(self):
         root = self.save("demo", "product", next="planner")

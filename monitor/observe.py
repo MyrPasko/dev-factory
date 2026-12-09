@@ -108,9 +108,12 @@ class Observation:
                 f"SELECT {RUN_STATE} FROM runs WHERE id=? OR (id>=? AND id<?)",
                 (self.run, prefix, prefix + "\uffff"),
             )]
-            row = db.execute(f"SELECT {PREPARATION_STATE} FROM effects WHERE kind='preparation' AND id=?",
-                             (self.run,)).fetchone()
-            preparation_state = json.loads(row[0]) if row else None
+            row = db.execute(
+                f"SELECT {PREPARATION_STATE},json_extract(body,'$.acknowledged_ns'),"
+                "json_extract(body,'$.finished_ns') FROM effects WHERE kind='preparation' AND id=?",
+                (self.run,),
+            ).fetchone()
+            preparation = (json.loads(row[0]), row[1], row[2]) if row else (None, None, None)
             if "call_revisions" in tables:
                 calls = db.execute(
                     "SELECT seq,id,body FROM calls JOIN call_revisions ON call_id=id "
@@ -124,7 +127,7 @@ class Observation:
                 "AND (run=? OR (run>=? AND run<?)) ORDER BY rowid",
                 (0 if replaced else self.event_cursor, self.run, prefix, prefix + "\uffff"),
             ).fetchall()
-        return identity, states, preparation_state, calls, events
+        return identity, states, preparation, calls, events
 
     def _ingest(self, calls, events):
         updated = False
@@ -201,11 +204,20 @@ class Observation:
             if step:
                 flags[step] = "paused" if status == "paused" and reason in DECISIONS else "alarm"
             active = step
+        timings = {}
+        for row in steps:
+            step = row["name"]
+            if "duration_ms" in row:
+                timings[step] = {"duration_ms": row["duration_ms"]}
+            elif row is current and flags.get(step) == "active" and "started_ms" in row:
+                timings[step] = {"started_ms": row["started_ms"]}
+            else:
+                timings.pop(step, None)
         return {
             "id": run, "name": safe(state.get("repo"), IDENTIFIER), "kind": kind,
             "status": status, "reason": reason, "current": active,
             "next": safe(state.get("next"), CODE), "incoming": incoming,
-            "nodes": flags, "edges": used,
+            "nodes": flags, "edges": used, "timings": timings,
         }
 
     def refresh(self):
@@ -215,9 +227,9 @@ class Observation:
         except FileNotFoundError:
             result = None
         changed = False
-        states, preparation_state = [], None
+        states, preparation = [], (None, None, None)
         if result is not None:
-            identity, states, preparation_state, calls, events = result
+            identity, states, preparation, calls, events = result
             if identity != self.identity:
                 self.identity = identity
                 self.reset = self.revision + 1
@@ -228,6 +240,7 @@ class Observation:
                 self.call_cursor = self.event_cursor = 0
                 changed = True
             changed = self._ingest(calls, events) or changed
+        preparation_state, acknowledged, finished = preparation
         root = next((state for state in states if state["id"] == self.run), None)
         root = root or preparation_state
         if root is None:
@@ -240,6 +253,11 @@ class Observation:
         for entries in steps.values():
             entries.sort(key=lambda row: row["id"])
         root_view = self._attempt(root, steps[self.run], locked=root_owned, root_owned=root_owned)
+        if type(acknowledged) is int:
+            if type(finished) is int and finished >= acknowledged:
+                root_view["timings"]["snapshot"] = {"duration_ms": (finished - acknowledged) // 1_000_000}
+            elif root_view["status"] == "preparing":
+                root_view["timings"]["snapshot"] = {"started_ms": acknowledged // 1_000_000}
         children = {row["id"]: row for row in states if row.get("parent") == self.run}
         branches = []
         if root_view["kind"] == "product":

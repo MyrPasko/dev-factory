@@ -34,14 +34,18 @@ run independently.
 - Each assignment under **Delegate** has its own branch and current step. Click
   a repository to expand its workflow and inspect its processes. Click
   **Delegate** to expand or collapse all repository workflows.
+- Active nodes and processes show elapsed time since the recorded start. After
+  a step ends, its node shows the recorded duration of its last visit. A
+  retried step uses its new start, and an unobserved finish has no timer.
 - Active edges between steps require an observed handoff within the same
   controller invocation. Dashed amber return edges show routes such as plan
   revisions and repairs. Click an edge for its recorded transition count.
   At a repository checkpoint, **Waiting** can mean prerequisites or scheduler
   capacity have yet to become available. **Starting** means the controller
   owns the attempt and a step start has yet to appear.
-- Use **Left → right** or **Top ↓ bottom** to change direction. Ctrl + scroll
-  zooms around the cursor, and dragging the background pans. **Fit** frames
+- Use **Left → right** or **Top ↓ bottom** to change direction. Pan with the
+  scrollbars, the mouse wheel, or by dragging the background. Shift + scroll
+  pans horizontally. Ctrl + scroll zooms around the cursor. **Fit** frames
   the graph. **Focus active** frames the active and failed nodes on demand.
 - Theme and accent are independent. The accent changes active marks and
   muted completed-node borders. Completion labels stay green, return paths

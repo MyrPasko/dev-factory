@@ -2,6 +2,7 @@ import {layout, topologyFor} from "./layout.js";
 
 const $ = (id) => document.getElementById(id);
 const viewport = $("viewport");
+const scrollArea = $("scroll-area");
 const world = $("world");
 const nodeLayer = $("nodes");
 const edgeLayer = $("edges");
@@ -25,7 +26,8 @@ let revision = -1;
 let connected = false;
 let selected = null;
 let direction = "LR";
-let camera = {x: 0, y: 0, scale: 1};
+let scale = 1;
+let origin = {x: 0, y: 0};
 let drag;
 
 function scopeTone(scope) {
@@ -36,6 +38,36 @@ function scopeTone(scope) {
   if (scope.status === "frozen") return "paused";
   if (["interrupted", "preparation_failed", "launch_failed"].includes(scope.status)) return "alarm";
   return "wait";
+}
+
+function formatTime(ms, running = false) {
+  const seconds = Math.floor(ms / 1000);
+  if (!running && seconds === 0) return ms + "ms";
+  const fields = [Math.floor(seconds / 60) % 60, seconds % 60];
+  if (seconds >= 3600) fields.unshift(Math.floor(seconds / 3600));
+  return fields.map(field => String(field).padStart(2, "0")).join(":");
+}
+
+function showTiming(element, timing) {
+  const running = Number.isFinite(timing?.started_ms);
+  const measured = Number.isFinite(timing?.duration_ms);
+  element.hidden = !running && !measured;
+  if (running) {
+    element.dataset.startedMs = timing.started_ms;
+    element.textContent = formatTime(Math.max(0, Date.now() - timing.started_ms), true);
+  } else {
+    delete element.dataset.startedMs;
+    element.textContent = measured ? formatTime(timing.duration_ms) : "";
+  }
+  element.title = running ? "Time since this operation started" : measured ? "Recorded duration" : "";
+}
+
+function tickTimers() {
+  if (!connected) return;
+  const now = Date.now();
+  for (const element of document.querySelectorAll(".elapsed[data-started-ms]")) {
+    element.textContent = formatTime(Math.max(0, now - Number(element.dataset.startedMs)), true);
+  }
 }
 
 function makeNode(box) {
@@ -49,13 +81,20 @@ function makeNode(box) {
   });
   const title = document.createElement("span");
   title.className = "label";
+  const progress = document.createElement("span");
+  progress.className = "progress";
   const status = document.createElement("span");
   status.className = "state";
+  const elapsed = document.createElement("span");
+  elapsed.className = "elapsed";
+  elapsed.id = "elapsed-" + box.key;
+  elapsed.setAttribute("role", "timer");
   const current = document.createElement("span");
   current.className = "current";
-  node.append(title, status, current);
+  progress.append(status, elapsed);
+  node.append(title, progress, current);
   node.addEventListener("click", () => selectNode(box));
-  nodeElements.set(box.key, {node, title, status, current});
+  nodeElements.set(box.key, {node, title, status, elapsed, current});
   return node;
 }
 
@@ -114,7 +153,7 @@ function drawGraph() {
   const definitionsByScope = definitions();
   const signature = JSON.stringify([direction, [...expansions], [...definitionsByScope]]);
   if (signature !== shape) {
-    const first = !graph;
+    const center = graph && atCenter();
     shape = signature;
     graph = layout(data.root, data.branches, expansions, definitionsByScope, direction);
     world.style.width = graph.width + "px";
@@ -123,7 +162,8 @@ function drawGraph() {
     edgeElements.length = 0;
     nodeLayer.replaceChildren(...[...graph.nodes.values()].map(makeNode));
     edgeLayer.replaceChildren(...graph.edges.map(makeEdge));
-    if (first) fit();
+    if (center) centerOn(center);
+    else fit();
   }
   for (const box of graph.nodes.values()) {
     const scope = scopes.get(box.scope);
@@ -143,6 +183,9 @@ function drawGraph() {
     elements.title.textContent = box.name + (expandable ? (isExpanded ? " ▴" : " ▾") : "");
     elements.status.textContent = legend[tone];
     elements.current.textContent = description || "";
+    showTiming(elements.elapsed, scope.timings?.[box.branch ? current : box.step]);
+    if (elements.elapsed.hidden) elements.node.removeAttribute("aria-describedby");
+    else elements.node.setAttribute("aria-describedby", elements.elapsed.id);
     elements.node.setAttribute("aria-label", [box.name, legend[tone], description].filter(Boolean).join(", "));
     elements.node.title = [box.name, description].filter(Boolean).join(" · ");
   }
@@ -298,13 +341,18 @@ function showProcesses() {
     state.className = "state";
     state.textContent = legend[row.dataset.tone];
     const detail = document.createElement("small");
-    detail.textContent = [
+    const elapsed = document.createElement("span");
+    elapsed.className = "elapsed";
+    elapsed.setAttribute("role", "timer");
+    const timing = entry.duration_ms != null ? {duration_ms: entry.duration_ms}
+      : row.dataset.tone === "active" ? {started_ms: entry.started_ms} : null;
+    showTiming(elapsed, timing);
+    detail.append(elapsed, [
       entry.pid || entry.kind === "controller" && entry.controller_pid
         ? "PID " + (entry.pid || entry.controller_pid) : "",
-      entry.duration_ms != null ? (entry.duration_ms / 1000).toFixed(1) + "s" : "",
       entry.exit != null ? "exit " + entry.exit : "",
       entry.tool_coverage === "unreported" ? "tools unreported" : "",
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean).join(" · "));
     row.append(name, state, detail);
     rows.push(row);
   }
@@ -315,19 +363,37 @@ function showProcesses() {
   }
 }
 
-function applyCamera() {
-  world.style.transform = "translate(" + camera.x + "px," + camera.y + "px) scale(" + camera.scale + ")";
-  $("scale").value = Math.round(camera.scale * 100) + "%";
+function pointAt(x, y) {
+  return {
+    x: (viewport.scrollLeft + x - origin.x) / scale,
+    y: (viewport.scrollTop + y - origin.y) / scale,
+  };
+}
+
+function atCenter() {
+  return pointAt(origin.x, origin.y);
+}
+
+function setView(nextScale, point, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+  scale = nextScale;
+  // Half a viewport of space on each side lets every graph point be centered.
+  origin = {x: viewport.clientWidth / 2, y: viewport.clientHeight / 2};
+  scrollArea.style.width = Math.ceil(origin.x * 2 + graph.width * scale) + "px";
+  scrollArea.style.height = Math.ceil(origin.y * 2 + graph.height * scale) + "px";
+  world.style.left = origin.x + "px";
+  world.style.top = origin.y + "px";
+  world.style.transform = "scale(" + scale + ")";
+  viewport.scrollTo(origin.x + point.x * scale - x, origin.y + point.y * scale - y);
+  $("scale").value = Math.round(scale * 100) + "%";
+}
+
+function centerOn(point) {
+  setView(scale, point);
 }
 
 function frame(bounds, maximum = 1) {
-  const scale = Math.min(maximum, (viewport.clientWidth - 28) / bounds.width, (viewport.clientHeight - 22) / bounds.height);
-  camera = {
-    scale,
-    x: (viewport.clientWidth - bounds.width * scale) / 2 - bounds.x * scale,
-    y: (viewport.clientHeight - bounds.height * scale) / 2 - bounds.y * scale,
-  };
-  applyCamera();
+  const fitted = Math.min(maximum, (viewport.clientWidth - 28) / bounds.width, (viewport.clientHeight - 22) / bounds.height);
+  setView(fitted, {x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2});
 }
 
 function fit() {
@@ -349,10 +415,9 @@ function focusActive() {
 }
 
 function zoom(factor, x, y) {
-  const next = Math.min(3, Math.max(Math.min(camera.scale, .08), camera.scale * factor));
-  const ratio = next / camera.scale;
-  camera = {x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio, scale: next};
-  applyCamera();
+  if (!graph) return;
+  const next = Math.min(3, Math.max(Math.min(scale, .08), scale * factor));
+  setView(next, pointAt(x, y), x, y);
 }
 
 function centerZoom(factor) {
@@ -384,29 +449,44 @@ $("all").addEventListener("click", () => {
   }
 });
 viewport.addEventListener("wheel", event => {
-  if (!event.ctrlKey) return;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+  if (!event.ctrlKey) {
+    if (event.shiftKey && !event.deltaX && event.deltaY) {
+      event.preventDefault();
+      viewport.scrollLeft += event.deltaY * unit;
+    }
+    return;
+  }
   event.preventDefault();
   const box = viewport.getBoundingClientRect();
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
   const delta = Math.max(-180, Math.min(180, event.deltaY * unit));
-  zoom(Math.exp(-delta / 420), event.clientX - box.left, event.clientY - box.top);
+  zoom(Math.exp(-delta / 420), event.clientX - box.left - viewport.clientLeft,
+    event.clientY - box.top - viewport.clientTop);
 }, {passive: false});
 viewport.addEventListener("pointerdown", event => {
-  if (event.button !== 0 || event.target.closest("button, [role=button]")) return;
-  drag = {id: event.pointerId, x: event.clientX - camera.x, y: event.clientY - camera.y};
+  if (event.pointerType === "touch" || event.button !== 0 || event.target.closest("button, [role=button]")) return;
+  const box = viewport.getBoundingClientRect();
+  const x = event.clientX - box.left - viewport.clientLeft;
+  const y = event.clientY - box.top - viewport.clientTop;
+  if (x >= viewport.clientWidth || y >= viewport.clientHeight) return;
+  drag = {id: event.pointerId, x: event.clientX, y: event.clientY,
+    left: viewport.scrollLeft, top: viewport.scrollTop};
   viewport.setPointerCapture(event.pointerId);
   viewport.setAttribute("data-dragging", "");
 });
 viewport.addEventListener("pointermove", event => {
   if (drag?.id !== event.pointerId) return;
-  camera.x = event.clientX - drag.x;
-  camera.y = event.clientY - drag.y;
-  applyCamera();
+  viewport.scrollTo(drag.left + drag.x - event.clientX, drag.top + drag.y - event.clientY);
 });
 viewport.addEventListener("lostpointercapture", () => {
   drag = null;
   viewport.removeAttribute("data-dragging");
 });
+new ResizeObserver(() => {
+  if (graph && (origin.x * 2 !== viewport.clientWidth || origin.y * 2 !== viewport.clientHeight)) {
+    centerOn(atCenter());
+  }
+}).observe(viewport);
 
 async function poll() {
   let interval = 3_000;
@@ -440,4 +520,5 @@ async function poll() {
   window.setTimeout(poll, document.hidden ? 6_000 : interval);
 }
 
+window.setInterval(tickTimers, 1000);
 poll();
