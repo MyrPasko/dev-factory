@@ -1,0 +1,34 @@
+format: run-scope-replan/2
+story: DEMO-42
+id: RSR-DEMO-42-removal-without-soft-delete
+analysis:
+  format: purifier-full-analysis/1
+  sha256: 9adca4a05dc4fab9db27a67cba65ef01d7efc5d15dcc4e083495f848b5120e62
+adoption:
+  authority: developer
+  adopted_by:
+    account_id: acct-dev-dan
+    display_name: Dan Developer (synthetic)
+  adopted_at: '2026-12-08T10:03:00.000Z'
+  statement: DEMO-40 will not land this sprint. Build removal on the current permanent-delete model now; answer retention and restore ship with DEMO-40.
+  adopted_against:
+    analysis_sha256: 9adca4a05dc4fab9db27a67cba65ef01d7efc5d15dcc4e083495f848b5120e62
+    analyzed_at: '2026-12-08T09:30:00.000Z'
+changes:
+  - blocker_ids:
+      - B-PRE-001
+    requirement_ids:
+      - ITEM-002
+    question_ids: []
+    action: replace
+    implement: Removing a participant uses the existing permanent-delete path; the participant and their answers are removed.
+    expected_outcome: After removal the participant is absent from the participant list, scores and counters.
+    remaining_dependency: DEMO-40
+  - blocker_ids:
+      - B-PRE-001
+    requirement_ids:
+      - ITEM-003
+    question_ids: []
+    action: postpone
+    postponed: Restoring the answers of a re-added participant stays outside this run until DEMO-40.
+    remaining_dependency: DEMO-40

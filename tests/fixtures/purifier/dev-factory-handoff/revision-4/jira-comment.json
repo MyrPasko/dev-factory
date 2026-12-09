@@ -1,0 +1,41 @@
+{
+  "self": "https://jira.example.test/rest/api/3/issue/100042/comment/20001",
+  "id": "20001",
+  "author": {
+    "accountId": "acct-dev-dan",
+    "displayName": "Dan Developer (synthetic)"
+  },
+  "updateAuthor": {
+    "accountId": "acct-dev-dan",
+    "displayName": "Dan Developer (synthetic)"
+  },
+  "body": {
+    "type": "doc",
+    "version": 1,
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Purifier publication — revision 4 of DEMO-42: purifier-analysis-DEMO-42.yaml, no Run Scope Replan. Withdrawn: RSR-DEMO-42-removal-without-soft-delete — DEMO-40 is available: PRE-001 changed and B-PRE-001 no longer exists, so the adopted replan no longer applies.. Machine-readable record for Dev Factory:"
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "json"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"format\": \"purifier-publication/1\",\n  \"story\": {\n    \"key\": \"DEMO-42\",\n    \"id\": \"100042\"\n  },\n  \"revision\": 4,\n  \"published_at\": \"2026-12-08T10:15:00.000Z\",\n  \"analysis\": {\n    \"format\": \"purifier-full-analysis/1\",\n    \"attachment_id\": \"30005\",\n    \"filename\": \"purifier-analysis-DEMO-42.yaml\",\n    \"size\": 4634,\n    \"sha256\": \"81082a387f7e3c6227cd4d39c73d7b719ce6caa55c4ba4587a6ea7d2f714c08b\"\n  },\n  \"replan\": \"none\",\n  \"withdrawn_replan\": {\n    \"id\": \"RSR-DEMO-42-removal-without-soft-delete\",\n    \"revision\": 3,\n    \"reason\": \"DEMO-40 is available: PRE-001 changed and B-PRE-001 no longer exists, so the adopted replan no longer applies.\",\n    \"changed_sources\": [],\n    \"changed_ids\": [\n      \"B-PRE-001\",\n      \"PRE-001\"\n    ]\n  }\n}"
+          }
+        ]
+      }
+    ]
+  },
+  "created": "2026-12-08T10:02:00.000+0000",
+  "updated": "2026-12-08T10:17:00.000+0000"
+}

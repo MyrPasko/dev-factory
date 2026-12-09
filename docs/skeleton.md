@@ -157,3 +157,13 @@ The offline prepared-context pair sends the same synthetic story to both product
 pair=$(mktemp -d)
 python -m devfactory.compare --context-demo "$pair/demo" --output "$pair/context.json"
 ```
+
+## Jira-backed v3 evidence
+
+The [v3 Local Dev route](local-dev.md#jira-backed-v3) uses current Jira REST
+responses for start and manual resume. The synthetic suite exercises the
+versioned Purifier publications, compares RFC 8785 source digests, and checks
+one-operation launch, human pauses, recovery, dependency scheduling and
+local review delivery. The product test uses disposable repositories and
+runs a newly added test and fixture on the exact candidate revisions. Live
+Jira compatibility and actual project readiness require separate evidence.

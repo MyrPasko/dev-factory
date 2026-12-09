@@ -96,6 +96,7 @@ def build_release(repo, dest, sha, wheelhouse):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local-dev", required=True, type=Path)
+    parser.add_argument("--driver-version", choices=("v2", "v3"), default="v2")
     parser.add_argument("--session-directory", type=Path, help="Local Dev working directory when storing the runtime separately")
     parser.add_argument("--profile-source", required=True, type=Path)
     parser.add_argument("--issue", required=True)
@@ -113,7 +114,9 @@ def main():
     session_directory = (args.session_directory or local).resolve(strict=True)
     if not session_directory.is_dir():
         raise ValueError("operator session directory is missing")
-    root = local / "local-devfactory" / "v2"
+    if args.driver_version == "v3" and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", args.issue):
+        raise ValueError("v3 requires a Jira issue key")
+    root = local / "local-devfactory" / args.driver_version
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     source = args.profile_source.resolve(strict=True)
     manifest_sha = digest(source / "profile-manifest.json")
@@ -132,7 +135,7 @@ from devfactory.prepared import PreparedStory, load_prepared, prepared_path
 from devfactory.requirements_sources import declared_assets
 from devfactory.profile import read_profile
 from devfactory.roles import RoleConfigs
-root, issue, expected = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+root, issue, expected, version = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 manifest = root / 'profile-manifest.json'
 if checksum(manifest) != expected:
     raise ValueError('installed profile manifest changed')
@@ -140,15 +143,26 @@ assets = json.loads(manifest.read_bytes())['files']
 for name, sha in assets.items():
     if checksum(asset(root, name)) != sha:
         raise ValueError('installed profile asset changed: ' + name)
-path = prepared_path(root, issue)
-snapshot = PreparedStory.model_validate(load_prepared(path, issue)).snapshot(issue)
-declared_assets(snapshot, root, assets, path)
-RoleConfigs(read_profile(root)['role_configs'])
-print(snapshot['fingerprint'])
+profile = read_profile(root)
+RoleConfigs(profile['role_configs'])
+if version == 'v3':
+    from devfactory.purifier import JiraHandoff
+    from devfactory.services import JiraTransport
+    config = profile['jira_handoff']
+    JiraHandoff(JiraTransport(config['origin'], ''), config.get('trusted_publishers'))
+else:
+    path = prepared_path(root, issue)
+    snapshot = PreparedStory.model_validate(load_prepared(path, issue)).snapshot(issue)
+    declared_assets(snapshot, root, assets, path)
+    print(snapshot['fingerprint'])
 """
-        result = call([python, "-I", "-c", verify, profile, args.issue, manifest_sha], text=True, stdout=subprocess.PIPE)
-        deployment = dict(issue=args.issue, release=sha, profile=manifest_sha, fingerprint=result.stdout.strip(),
+        result = call([python, "-I", "-c", verify, profile, args.issue, manifest_sha, args.driver_version], text=True, stdout=subprocess.PIPE)
+        deployment = dict(issue=args.issue, release=sha, profile=manifest_sha,
                           session_directory=str(session_directory))
+        if args.driver_version == "v3":
+            deployment["driver_version"] = "v3"
+        else:
+            deployment["fingerprint"] = result.stdout.strip()
         deployments = root / "deployments"
         deployments.mkdir(exist_ok=True)
         replace_file(root / "driver", (release / "source" / "scripts" / "local-dev-driver").read_bytes(), 0o700)

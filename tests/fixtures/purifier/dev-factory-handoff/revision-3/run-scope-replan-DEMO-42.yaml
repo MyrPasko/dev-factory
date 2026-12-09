@@ -1,0 +1,46 @@
+format: run-scope-replan/2
+story: DEMO-42
+id: RSR-DEMO-42-removal-without-soft-delete
+analysis:
+  format: purifier-full-analysis/1
+  sha256: 5ca100acbd5514e50396acd70bddf757f27ecd2b274480dd7ed7484e7592f6ec
+adoption:
+  authority: developer
+  adopted_by:
+    account_id: acct-dev-dan
+    display_name: Dan Developer (synthetic)
+  adopted_at: '2026-12-08T10:03:00.000Z'
+  statement: DEMO-40 will not land this sprint. Build removal on the current permanent-delete model now; answer retention and restore ship with DEMO-40.
+  adopted_against:
+    analysis_sha256: 61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f
+    analyzed_at: '2026-12-08T09:30:00.000Z'
+rebinding:
+  from_analysis_sha256: 61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f
+  confirmed_at: '2026-12-08T10:08:00.000Z'
+  compared_ids:
+    - B-PRE-001
+    - CLAR-001
+    - DEC-Q-1
+    - ITEM-002
+    - ITEM-003
+    - PRE-001
+    - Q-1
+changes:
+  - blocker_ids:
+      - B-PRE-001
+    requirement_ids:
+      - ITEM-002
+    question_ids:
+      - Q-1
+    action: replace
+    implement: Removing a participant uses the existing permanent-delete path; the participant and their answers are removed.
+    expected_outcome: After removal the participant is absent from the participant list, scores and counters.
+    remaining_dependency: DEMO-40
+  - blocker_ids:
+      - B-PRE-001
+    requirement_ids:
+      - ITEM-003
+    question_ids: []
+    action: postpone
+    postponed: Restoring the answers of a re-added participant stays outside this run until DEMO-40.
+    remaining_dependency: DEMO-40

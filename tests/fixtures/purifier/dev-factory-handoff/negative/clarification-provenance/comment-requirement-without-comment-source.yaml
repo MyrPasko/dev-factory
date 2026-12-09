@@ -1,0 +1,147 @@
+format: purifier-full-analysis/1
+story:
+  key: DEMO-42
+  id: '100042'
+  title: Remove a participant from a review cycle
+analyzed_at: '2026-12-08T09:30:00.000Z'
+source_snapshot:
+  scheme: jira-source-snapshot/1
+  story: DEMO-42
+  selection:
+    fields:
+      - customfield_10028
+      - description
+      - summary
+    epic_fields:
+      - description
+      - summary
+    comment_authors:
+      - acct-dev-dan
+      - acct-po-olivia
+      - acct-qa-quinn
+    attachment_ids:
+      - '10201'
+  sources:
+    - id: DEMO-10/field/description
+      digest: 30634a6f8e05d374ecdb02341b810e52c783ed02ee1494a0f5e14db5b022aeae
+    - id: DEMO-10/field/summary
+      digest: e6980d8bc18eafd3de673a8545a0a3f5d0c98ddc6b80dd16ebfe00e740bb9ff3
+    - id: DEMO-42/attachment/10201
+      digest: d402396d00eea1c25e29929c86b5743aced12e486bac404ddffbdf3138d4322f
+    - id: DEMO-42/comment/10100
+      digest: d0cbbbd479bc6a1acdcd773d560918a110dbd4adea11494e52e4b04dbc59dce5
+    - id: DEMO-42/comment/10101
+      digest: 71f1ac1461c421340f0787433e77a9416442c2a418f1ff30f3999533869f3b87
+    - id: DEMO-42/comment/10103
+      digest: 990b03052243c2f9e55ae978b1913c49e2bf3a2e569d1f3309f147a24bca4ba6
+    - id: DEMO-42/epic
+      digest: b11ee3aeac0cc9721177f6e7c99ccd3e80dcb072c4bff4a4ae143c539199fe70
+    - id: DEMO-42/field/customfield_10028
+      digest: ce48ea7a02e4dc633c6ab469f3f078e0eaf0df0209fa3b952b841a31a817db20
+    - id: DEMO-42/field/description
+      digest: e429e4e7849eba1f0fd94f705d836822a90ba871f13856a2ebb4d5ea581cba3f
+    - id: DEMO-42/field/summary
+      digest: 7b2e21578f994c64330ee940b2ae1537a5258e6db3be09421648c1023b8264e3
+    - id: DEMO-42/identity
+      digest: fe12f19303e3bde0211027816966262812c339c6bdb52d03e3f0e8501f9ee5ab
+  digest: 7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614
+requirements_readiness:
+  verdict: READY
+  reasons: []
+authorities:
+  - account_id: acct-po-olivia
+    authority: po
+requirements:
+  - id: ITEM-001
+    type: ui_interaction
+    description: An admin can remove a participant from an active review cycle.
+    actor: Cycle admin
+    surface: Participants list
+    expected_outcome: The participant is removed from the cycle.
+    priority: HIGH
+    change_kind: NEW
+    extracted_from: ac
+    sources:
+      - source: DEMO-42/field/customfield_10028
+        anchor: jira-story.md:AC1
+  - id: ITEM-002
+    type: data_persistence
+    description: A removed participant is excluded from the participant list, scores and counters; their answers are retained.
+    actor: Cycle admin
+    surface: API
+    expected_outcome: Lists, scores and counters exclude the participant; the answers remain stored.
+    priority: HIGH
+    change_kind: NEW
+    extracted_from: ac
+    sources:
+      - source: DEMO-42/field/customfield_10028
+        anchor: jira-story.md:AC2
+  - id: ITEM-003
+    type: data_persistence
+    description: Adding a removed participant back restores their answers.
+    actor: Cycle admin
+    surface: API
+    expected_outcome: The re-added participant sees the answers given before removal.
+    priority: HIGH
+    change_kind: NEW
+    extracted_from: comment
+    sources:
+      - source: DEMO-42/field/description
+questions:
+  - id: Q-1
+    question: What happens to the answers of a removed participant?
+    why: AC2 removes the participant from scores and counters but does not say whether their answers are deleted or kept.
+    affected_requirements:
+      - ITEM-002
+    status: answered
+    answered_by: CLAR-001
+prerequisites:
+  - id: PRE-001
+    kind: implementation_dependency
+    statement: Retaining and restoring answers needs the soft-delete API of DEMO-40.
+    dependency: DEMO-40
+    status: unavailable
+    blocks_requirements:
+      - ITEM-002
+      - ITEM-003
+    question_id: Q-1
+    declared_by: developer
+blockers:
+  - id: B-PRE-001
+    kind: implementation_prerequisite
+    title: Missing prerequisite PRE-001 (DEMO-40)
+    description: Retaining and restoring answers needs the soft-delete API of DEMO-40.
+    affected_requirements:
+      - ITEM-002
+      - ITEM-003
+    prerequisite_id: PRE-001
+    question_id: Q-1
+    status: open
+clarifications:
+  - id: CLAR-001
+    authority: po
+    author_account_id: acct-po-olivia
+    statement: A removed participant’s answers are kept in storage (soft delete), excluded from scores and counters, and restored if the participant is added back.
+    question_id: Q-1
+    affected_requirements:
+      - ITEM-002
+      - ITEM-003
+    supersedes:
+      - kind: decision
+        id: DEC-Q-1
+    sources:
+      - source: DEMO-42/comment/10101
+decisions:
+  - id: DEC-Q-1
+    protocol: developer_compromise
+    question_id: Q-1
+    affected_requirements:
+      - ITEM-002
+    decision: Delete the answers permanently — until the PO answers
+    status: superseded
+    superseded_by: CLAR-001
+    history:
+      - event: adopted
+        by: developer
+      - event: superseded
+        by: CLAR-001

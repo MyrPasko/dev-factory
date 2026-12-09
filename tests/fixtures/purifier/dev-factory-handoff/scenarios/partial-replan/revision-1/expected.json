@@ -1,0 +1,45 @@
+{
+  "revision": 1,
+  "analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+  "analyzed_at": "2026-12-08T09:30:00.000Z",
+  "published_at": "2026-12-08T10:00:00.000Z",
+  "replan": {
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "sha256": "7ffcc18f81cb8069d1188f4b9f261c5ab5fd1214e098959c6f3f172cd57ae246",
+    "binds_analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+    "adopted_at": "2026-12-08T09:45:00.000Z",
+    "adopted_against": {
+      "analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+      "analyzed_at": "2026-12-08T09:30:00.000Z"
+    },
+    "rebinding": null
+  },
+  "withdrawn_replan": null,
+  "source_snapshot_digest": "7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614",
+  "publication_comment_id": "20001",
+  "open_blockers": [
+    "B-PRE-001"
+  ],
+  "blocker_coverage": [
+    {
+      "id": "B-PRE-001",
+      "covered_requirements": [
+        "ITEM-002"
+      ],
+      "uncovered_requirements": [
+        "ITEM-003"
+      ],
+      "fully_covered": false
+    }
+  ],
+  "still_blocking": [
+    {
+      "id": "B-PRE-001",
+      "requirements": [
+        "ITEM-003"
+      ]
+    }
+  ],
+  "expected_dev_factory_outcome": "pause",
+  "reason": "A valid partial replan: only ITEM-002 is addressed. B-PRE-001 also affects ITEM-003, which stays blocked, so the run stays paused."
+}

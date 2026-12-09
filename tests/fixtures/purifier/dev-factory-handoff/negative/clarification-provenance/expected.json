@@ -1,0 +1,16 @@
+{
+  "expected_purifier_result": "refused before publishing",
+  "expected_dev_factory_outcome": "invalid_package",
+  "note": "Check with the comment authors Jira reports for the cited comments (story/jira-comments-before-publication.json) and the C-05 authorities.",
+  "errors": {
+    "author-mismatch.yaml": [
+      "CLAR-001: cites DEMO-42/comment/10100, written by acct-dev-dan, not by acct-po-olivia"
+    ],
+    "eligible-author-without-authority.yaml": [
+      "CLAR-001: acct-qa-quinn does not hold po authority for this story (D-013)"
+    ],
+    "comment-requirement-without-comment-source.yaml": [
+      "ITEM-003: extracted from a comment, but cites no DEMO-42/comment/ source"
+    ]
+  }
+}

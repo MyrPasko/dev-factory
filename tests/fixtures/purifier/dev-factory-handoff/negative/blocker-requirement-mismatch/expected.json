@@ -1,0 +1,9 @@
+{
+  "expected_purifier_result": "refused before publishing",
+  "expected_dev_factory_outcome": "invalid_package",
+  "note": "The change claims B-PRE-001 but names only ITEM-001, which that blocker does not affect (D-005).",
+  "errors": [
+    "changes[0]: blocker B-PRE-001 affects ITEM-002, ITEM-003, none of which this change names (D-005)",
+    "changes[0]: ITEM-001 is not affected by any blocker this change names (D-005)"
+  ]
+}

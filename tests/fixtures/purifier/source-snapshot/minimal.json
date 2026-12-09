@@ -1,0 +1,87 @@
+{
+  "input": {
+    "story": {
+      "id": "10001",
+      "key": "AC-1",
+      "fields": {
+        "summary": "Remove a participant",
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A removed participant's answers stay stored."
+                }
+              ]
+            }
+          ]
+        },
+        "customfield_10028": null
+      }
+    },
+    "epic": null,
+    "comments": [],
+    "attachments": [],
+    "selection": {
+      "fields": [
+        "summary",
+        "description",
+        "customfield_10028"
+      ],
+      "epic_fields": [
+        "summary",
+        "description"
+      ],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": []
+    }
+  },
+  "expected": {
+    "scheme": "jira-source-snapshot/1",
+    "story": "AC-1",
+    "selection": {
+      "fields": [
+        "customfield_10028",
+        "description",
+        "summary"
+      ],
+      "epic_fields": [
+        "description",
+        "summary"
+      ],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": []
+    },
+    "sources": [
+      {
+        "id": "AC-1/epic",
+        "digest": "059c12e9b015b4ac525b4016e72f003640ffee220ede6d488caca2672e3c4650"
+      },
+      {
+        "id": "AC-1/field/customfield_10028",
+        "digest": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "id": "AC-1/field/description",
+        "digest": "e299ccbeca892cfb826d822e6db1cb60f12f474f580c77c5bfca044911c08990"
+      },
+      {
+        "id": "AC-1/field/summary",
+        "digest": "76c96ace694de348ff20db6449e49bfdd5b69c7577ea4841c46afd1dee57d0b0"
+      },
+      {
+        "id": "AC-1/identity",
+        "digest": "77845cd9776e29f3364d7cb499753aa9595334bc7c566a235bc0d2517dbf86e0"
+      }
+    ],
+    "digest": "1f03000f2a02bf0acfbe8ac33a62a80363dcfef3c71aeae3388a4e2668342328"
+  }
+}

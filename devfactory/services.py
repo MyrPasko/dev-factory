@@ -47,7 +47,8 @@ class JiraTransport:
         self.authorization = authorization
 
     def __call__(self, method, path, body):
-        if not path.startswith("/rest/api/3/issue/"):
+        binary = re.fullmatch(r"/rest/api/3/attachment/content/[0-9]+\?redirect=false", path)
+        if not path.startswith("/rest/api/3/issue/") and not binary:
             raise ValueError("unexpected Jira API path")
 
         class NoRedirect(request.HTTPRedirectHandler):
@@ -60,12 +61,12 @@ class JiraTransport:
             data=json.dumps(body).encode() if body is not None else None,
             headers={
                 "Authorization": self.authorization,
-                "Accept": "application/json",
+                "Accept": "application/octet-stream" if binary else "application/json",
                 "Content-Type": "application/json",
             },
         )
         with request.build_opener(NoRedirect()).open(message, timeout=30) as response:
-            return json.load(response)
+            return response.read() if binary else json.load(response)
 
 
 class JiraCloud:

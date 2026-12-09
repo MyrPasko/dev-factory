@@ -1,5 +1,70 @@
 # Start a product run from Local Dev
 
+## Jira-backed v3
+
+Install a committed release and a private checksummed v3 profile:
+
+```sh
+python3.12 scripts/install-local-dev.py --driver-version v3 --local-dev "$LOCAL_DEV" \
+  --profile-source "$PROFILE_SOURCE" --issue DEMO-42
+driver="$LOCAL_DEV/local-devfactory/v3/driver"
+python3.12 scripts/install-claude-start-skill.py --driver "$driver"
+```
+
+The profile declares `jira_handoff.origin` as a Jira HTTPS site origin,
+`jira_handoff.trusted_publishers` as the trusted account IDs, and
+`jira_handoff.criteria_field` as the tracked Jira field when acceptance criteria
+are separate from the description. Supply a Jira Authorization header value
+through `DEV_FACTORY_JIRA_AUTHORIZATION` in the operator environment. The
+driver reads credentials from that environment for intake and excludes them
+from worker and verifier processes. Each issue deployment pins a release and
+profile. The publication carries its own list of eligible clarification
+authors.
+
+The explicit skill installer registers the absolute driver path in the personal
+Claude configuration and copies the reviewed [skill source](../integrations/claude/SKILL.md).
+Use `--claude-config` for an isolated configuration. Use `--local-dev` instead
+of `--driver` to register a Local Dev root before its first v3 deployment.
+In an open Claude Code session, ask to start Dev Factory for a single issue
+or type `/dev-factory-start DEMO-42`. Claude reports the run ID or the intake
+diagnostic. Run `/reload-skills` if the skill has yet to appear.
+
+The same launch and recovery are available directly:
+
+```sh
+"$driver" doctor DEMO-42
+"$driver" start DEMO-42 --operation my-first-request
+"$driver" start DEMO-42 explicit-run-id
+"$driver" status DEMO-42 explicit-run-id --detail
+"$driver" resume DEMO-42 explicit-run-id
+```
+
+Reuse `--operation` after a lost response. Choose a new operation for a
+deliberate new launch. A bare `start ISSUE` requests a new ID. `status`, `wait`
+and `attach` use the returned ID. A valid package with a human-decision
+blocker saves a paused attempt and its next action. Review the current
+publication and invoke `resume` after Purifier publishes a resolution.
+The driver keeps the existing candidate and baseline identities during
+compatible recovery and exits when operator action is required.
+
+Human-decision notices are written under `state/logs/RUN/pause-notice.json`.
+On macOS the driver submits a native notification. A profile can set
+`pause_notification.argv` to a trusted local notification receiver. The
+receiver gets the notice as JSON on standard input and signals acceptance by
+exiting successfully.
+
+A v3 profile can declare `candidate_runners` keyed by runner name. Each
+runner declares authorized `repos`, allowed repository-relative `paths`,
+a fixed command array `argv` containing one `{test}` argument, and explicit
+`create: true` when the test and its fixture may be added after capture. The
+plan binds the check to a requirement observation and named candidate paths.
+The command receives the pinned trees, candidate SHAs and fixture paths
+through the `DEV_FACTORY_TREES`, `DEV_FACTORY_CANDIDATE_SHAS` and
+`DEV_FACTORY_CHECK_FIXTURES` JSON environment values. The joint gate and
+Product Review consume the resulting revision-bound evidence.
+
+## Prepared-story v2
+
 Install from a committed Dev Factory checkout using Python 3.11+ and a private checksummed profile. The installer copies the selected release into `local-devfactory/v2`, installs the package in its own virtual environment and records the release, profile hash and prepared-story fingerprint. An offline wheelhouse can supply the dependencies with `--wheelhouse`. Existing attempts keep their original version when a newer deployment is installed.
 
 The following example uses the synthetic issue `DEMO-1`. Set the two paths to the Local Dev checkout and profile source used by your deployment.

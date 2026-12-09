@@ -1,0 +1,29 @@
+{
+  "self": "https://jira.example.test/rest/api/3/issue/100042/comment/10101",
+  "id": "10101",
+  "author": {
+    "accountId": "acct-po-olivia",
+    "displayName": "Olivia Product (synthetic PO)"
+  },
+  "updateAuthor": {
+    "accountId": "acct-po-olivia",
+    "displayName": "Olivia Product (synthetic PO)"
+  },
+  "body": {
+    "type": "doc",
+    "version": 1,
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Answer to Q-1: delete the answers permanently after all."
+          }
+        ]
+      }
+    ]
+  },
+  "created": "2026-12-01T14:30:00.000+0000",
+  "updated": "2026-12-08T10:00:00.000+0000"
+}

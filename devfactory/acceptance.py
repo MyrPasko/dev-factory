@@ -49,7 +49,8 @@ def supported(claim, state):
     relevant = {name for name, item in required.items()
                 if (item["criterion"], item["observation"]) == (claim["criterion"], claim["fact"])}
     kinds = set()
-    if refs and all(ref in scenarios and scenarios[ref]["passed"] for ref in refs):
+    if refs and all(ref in scenarios and scenarios[ref]["passed"] and
+                    scenarios[ref].get("criterion", claim["criterion"]) == claim["criterion"] for ref in refs):
         if any(claim["fact"] in scenarios[ref]["facts"] for ref in refs
                if ref in relevant or not relevant and ref not in required):
             kinds.add("scenario")
@@ -137,3 +138,14 @@ def conclude(controller, state, claims):
         requested.extend(dict.fromkeys(followups))
         return "integrate", None
     return "product_evidence_needed", missing
+
+
+def replan_report(state):
+    rows = []
+    claims = state.get("story_review", {}).get("claims", [])
+    local = state.get("checked", {}).get("candidate_checks", {})
+    for requirement, item in state["issue"]["replan_dispositions"].items():
+        evidence = [claim for claim in claims if claim["criterion"] == requirement and claim["decision"] == "proven"]
+        evidence += [receipt for receipt in local.values() if receipt["criterion"] == requirement and receipt["passed"]]
+        rows.append({**item, "evidence": evidence})
+    return rows

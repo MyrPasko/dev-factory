@@ -1,5 +1,6 @@
 """Private, revision-bound evidence supplied by Purifier."""
 
+import base64
 import hashlib
 import json
 import tempfile
@@ -237,6 +238,14 @@ def stage(story, cwd, evidence_root, *, figma_enabled):
         value.pop("capture", None)
     if bundle.get("yaml"):
         evidence["purifier_yaml"] = {"kind": "yaml", "required": True, "revision": story["revision"]}
+    for identity, item in story.get("purifier", {}).get("source_attachments", {}).items():
+        suffix = Path(item["filename"]).suffix
+        relative = Path("requirements-evidence") / (bytes_digest(identity.encode()) + suffix)
+        contents = base64.b64decode(item["bytes"], validate=True)
+        if bytes_digest(contents) != item["sha256"]:
+            return {}, {"source": identity, "reason": "artifact_digest_mismatch"}
+        _write_artifact(cwd / relative, contents)
+        evidence[identity].update(kind="attachment", required=True, path=relative.as_posix(), sha256=item["sha256"])
     if not evidence:
         return {}, None
     for identity, artifact, required in artifacts(story):

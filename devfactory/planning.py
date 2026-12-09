@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import Field, TypeAdapter
 
 from .requirements_sources import SourceUnavailable, expected_claims
+from .delegation import dependency_errors
 
 from .contracts import Assignment, Clarification, Dependency, Identifier, Model, Plan, Stop, Text
 from .verification import plan_errors as verification_plan_errors
@@ -97,9 +98,10 @@ def contract_errors(plan, issue, sources, directory, previous=None):
     assigned = {a["repo"]: a for a in plan["assignments"]}
     if len(assigned) != len(plan["assignments"]) or not assigned.keys() <= sources.keys():
         errors.append("Assign each authorized repository once.")
+    errors.extend(dependency_errors(assigned))
     for name, a in assigned.items():
-        if name in a.get("requires", []) or not set(a.get("requires", [])) <= assigned.keys():
-            errors.append(f"Invalid artifact prerequisites for {name}.")
+        if issue.get("purifier") and a.get("inputs") is None:
+            errors.append(f"Declare artifact and verification dependencies for {name}, or explicitly declare empty inputs.")
         if sources.get(name, {}).get("access") != "write" or not set(a["criteria"]) <= issue["criteria"].keys():
             errors.append(f"Invalid authorization or criteria for {name}.")
     for c in clauses:

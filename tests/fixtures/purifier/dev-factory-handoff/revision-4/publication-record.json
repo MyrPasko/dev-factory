@@ -1,0 +1,27 @@
+{
+  "format": "purifier-publication/1",
+  "story": {
+    "key": "DEMO-42",
+    "id": "100042"
+  },
+  "revision": 4,
+  "published_at": "2026-12-08T10:15:00.000Z",
+  "analysis": {
+    "format": "purifier-full-analysis/1",
+    "attachment_id": "30005",
+    "filename": "purifier-analysis-DEMO-42.yaml",
+    "size": 4634,
+    "sha256": "81082a387f7e3c6227cd4d39c73d7b719ce6caa55c4ba4587a6ea7d2f714c08b"
+  },
+  "replan": "none",
+  "withdrawn_replan": {
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "revision": 3,
+    "reason": "DEMO-40 is available: PRE-001 changed and B-PRE-001 no longer exists, so the adopted replan no longer applies.",
+    "changed_sources": [],
+    "changed_ids": [
+      "B-PRE-001",
+      "PRE-001"
+    ]
+  }
+}

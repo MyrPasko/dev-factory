@@ -1,0 +1,9 @@
+{
+  "expected_purifier_result": "refused before publishing",
+  "expected_dev_factory_outcome": "invalid_package",
+  "note": "DEC-Q-1 is active and a change names Q-1 (D-027).",
+  "errors": [
+    "D-027 changes[0]: Q-1 already has the active Developer Compromise DEC-Q-1; one disputed question has at most one active protocol",
+    "D-027 changes[1]: Q-1 already has the active Developer Compromise DEC-Q-1; one disputed question has at most one active protocol"
+  ]
+}

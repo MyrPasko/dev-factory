@@ -1,0 +1,225 @@
+{
+  "input": {
+    "story": {
+      "id": "100042",
+      "key": "DEMO-42",
+      "fields": {
+        "customfield_10028": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "AC1: An admin can remove a participant from an active review cycle."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "AC2: A removed participant no longer appears in the cycle’s participant list, scores or counters."
+                }
+              ]
+            }
+          ]
+        },
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "As a cycle admin I can remove a participant from an active review cycle."
+                }
+              ]
+            }
+          ]
+        },
+        "summary": "Remove a participant from a review cycle"
+      }
+    },
+    "epic": {
+      "key": "DEMO-10",
+      "fields": {
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Epic for managing participants of a review cycle."
+                }
+              ]
+            }
+          ]
+        },
+        "summary": "Review cycles — participant management"
+      }
+    },
+    "comments": [
+      {
+        "id": "10100",
+        "authorAccountId": "acct-dev-dan",
+        "body": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Development started. Compromise for Q-1 until the PO answers: delete the removed participant’s answers permanently."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "10101",
+        "authorAccountId": "acct-po-olivia",
+        "body": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Answer to Q-1: delete the answers permanently after all."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "10103",
+        "authorAccountId": "acct-qa-quinn",
+        "body": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "From testing: I think answers should be kept too."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "attachments": [
+      {
+        "id": "10201",
+        "bytes_base64": "U3ludGhldGljIHJlbW92YWwgZmxvdzogb3BlbiBjeWNsZSDihpIgUGFydGljaXBhbnRzIOKGkiBSZW1vdmUg4oaSIENvbmZpcm0uCg=="
+      }
+    ],
+    "selection": {
+      "fields": [
+        "customfield_10028",
+        "description",
+        "summary"
+      ],
+      "epic_fields": [
+        "description",
+        "summary"
+      ],
+      "comment_authors": [
+        "acct-dev-dan",
+        "acct-po-olivia",
+        "acct-qa-quinn"
+      ],
+      "attachment_ids": [
+        "10201"
+      ]
+    }
+  },
+  "expected": {
+    "scheme": "jira-source-snapshot/1",
+    "story": "DEMO-42",
+    "selection": {
+      "fields": [
+        "customfield_10028",
+        "description",
+        "summary"
+      ],
+      "epic_fields": [
+        "description",
+        "summary"
+      ],
+      "comment_authors": [
+        "acct-dev-dan",
+        "acct-po-olivia",
+        "acct-qa-quinn"
+      ],
+      "attachment_ids": [
+        "10201"
+      ]
+    },
+    "sources": [
+      {
+        "id": "DEMO-10/field/description",
+        "digest": "30634a6f8e05d374ecdb02341b810e52c783ed02ee1494a0f5e14db5b022aeae"
+      },
+      {
+        "id": "DEMO-10/field/summary",
+        "digest": "e6980d8bc18eafd3de673a8545a0a3f5d0c98ddc6b80dd16ebfe00e740bb9ff3"
+      },
+      {
+        "id": "DEMO-42/attachment/10201",
+        "digest": "d402396d00eea1c25e29929c86b5743aced12e486bac404ddffbdf3138d4322f"
+      },
+      {
+        "id": "DEMO-42/comment/10100",
+        "digest": "d0cbbbd479bc6a1acdcd773d560918a110dbd4adea11494e52e4b04dbc59dce5"
+      },
+      {
+        "id": "DEMO-42/comment/10101",
+        "digest": "f1029d5f44461ff118c874e142e8534174773ba6d81b668f2f8b40ba8bd7b8aa"
+      },
+      {
+        "id": "DEMO-42/comment/10103",
+        "digest": "990b03052243c2f9e55ae978b1913c49e2bf3a2e569d1f3309f147a24bca4ba6"
+      },
+      {
+        "id": "DEMO-42/epic",
+        "digest": "b11ee3aeac0cc9721177f6e7c99ccd3e80dcb072c4bff4a4ae143c539199fe70"
+      },
+      {
+        "id": "DEMO-42/field/customfield_10028",
+        "digest": "ce48ea7a02e4dc633c6ab469f3f078e0eaf0df0209fa3b952b841a31a817db20"
+      },
+      {
+        "id": "DEMO-42/field/description",
+        "digest": "e429e4e7849eba1f0fd94f705d836822a90ba871f13856a2ebb4d5ea581cba3f"
+      },
+      {
+        "id": "DEMO-42/field/summary",
+        "digest": "7b2e21578f994c64330ee940b2ae1537a5258e6db3be09421648c1023b8264e3"
+      },
+      {
+        "id": "DEMO-42/identity",
+        "digest": "fe12f19303e3bde0211027816966262812c339c6bdb52d03e3f0e8501f9ee5ab"
+      }
+    ],
+    "digest": "6fe71952f6b33848dbf9feda5d7bd0474840c2133e73fc67845718bb49a9a27c"
+  }
+}

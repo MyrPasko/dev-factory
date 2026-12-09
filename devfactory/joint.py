@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from .adapters import git
+from . import candidate_checks
 from .contracts import digest
 from .measure import measure
 from .verification import check_receipt, gate_inputs, scenarios as governed_scenarios
@@ -99,7 +100,8 @@ def collision(controller, state, children, rules):
 
 def run(controller, state, trees, revisions, children, cfg):
     spec = cfg["evidence"]
-    scenarios = list(dict.fromkeys([*spec["scenarios"], *state.get("requested_scenarios", [])]))
+    scenarios = list(dict.fromkeys([*spec.get("scenarios", []), *state.get("requested_scenarios", [])]))
+    checks = state["contract"].get("candidate_checks", {}) if state["issue"].get("purifier") else {}
     expected = {"revisions": revisions, "contract": state["contract"]["revision"], "scenarios": scenarios}
     result = {"name": "integration", "revisions": {n: revisions[n] for n in children},
               "inputs": expected, "passed": False}
@@ -115,6 +117,11 @@ def run(controller, state, trees, revisions, children, cfg):
     failure = collision(controller, state, children, spec.get("unique_keys", []))
     if failure:
         return {**result, "failure": failure}
+    observed_checks = candidate_checks.run(controller, state, checks, trees, revisions)
+    if failures := [item for item in observed_checks.values() if not item["passed"]]:
+        return {**result, "failure": {"kind": "evidence", "diagnostic": "Candidate check failed.", "checks": failures}}
+    if checks:
+        expected["candidate_checks"] = checks
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         manifest = directory / "manifest.json"
@@ -141,6 +148,7 @@ def run(controller, state, trees, revisions, children, cfg):
                     result["failure"] = {**failure, "diagnostic": failure.get("diagnostic") or measured["diagnostic"]}
                 else:
                     facts = accept_report(json.loads(report.read_text()), expected, spec, directory)
+                    facts["scenarios"].update(observed_checks)
                     release_inputs = state.get("release_inputs", {})
                     if release_inputs and revisions == {n: item["head"] for n, item in release_inputs.items()}:
                         from .release import artifact_inputs

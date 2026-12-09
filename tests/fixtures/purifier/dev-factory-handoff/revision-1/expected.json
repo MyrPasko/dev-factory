@@ -1,0 +1,25 @@
+{
+  "revision": 1,
+  "analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+  "analyzed_at": "2026-12-08T09:30:00.000Z",
+  "published_at": "2026-12-08T10:00:00.000Z",
+  "replan": "none",
+  "withdrawn_replan": null,
+  "source_snapshot_digest": "7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614",
+  "publication_comment_id": "20001",
+  "open_blockers": [
+    "B-PRE-001"
+  ],
+  "blocker_coverage": [],
+  "still_blocking": [
+    {
+      "id": "B-PRE-001",
+      "requirements": [
+        "ITEM-002",
+        "ITEM-003"
+      ]
+    }
+  ],
+  "expected_dev_factory_outcome": "pause",
+  "reason": "B-PRE-001 (implementation prerequisite PRE-001) is open and no adopted Run Scope Replan covers it."
+}

@@ -1,14 +1,16 @@
 import argparse
+import hashlib
 import json
+import os
 import sqlite3
 import time
 import uuid
 
 from pydantic import TypeAdapter
-from .contracts import Identifier
+from .contracts import Identifier, digest
 from .prepared import PreparedStory, authorized_assignments, load_prepared
 from .requirements_sources import prepared_path
-from .preflight import install
+from .preflight import check as preflight_check, install
 from .profile import read_profile
 from .monitor import drive_owned, monitor, spawn
 from pathlib import Path
@@ -19,6 +21,9 @@ from .fixture import ScriptedWorker, make_fixture
 from .store import Store
 from .workers import ClaudeWorker
 from .services import GitHubDelivery
+from .notification import notify
+from .purifier import JiraHandoff, PublicationError
+from .recovery import adopt
 
 
 def build(directory, worker=None):
@@ -62,7 +67,127 @@ def _spawn(controller, directory, state, lock):
         raise
 
 
-def main():
+
+def publication(profile, key, previous=None, transport=None):
+    try:
+        reader = JiraHandoff.from_profile(profile, transport)
+    except PublicationError:
+        raise
+    except (ValueError, KeyError, TypeError):
+        raise PublicationError("publication_unverifiable", "Check the profile's Jira origin and publisher settings.") from None
+    # Only the intake reader needs the credential. Probes and detached workers never inherit it.
+    os.environ.pop("DEV_FACTORY_JIRA_AUTHORIZATION", None)
+    return reader.read(key, previous)
+
+
+
+def remember_publication(controller, issue):
+    """Reject mutated bytes even when another attempt saw this revision first."""
+    package = issue["purifier"]
+    record = package["record"]
+    config = controller.profile["jira_handoff"]
+    attempt = controller.store.root.parent
+    installed = (attempt / "launch.json").is_file() and attempt.parent.parent.name == "attempts"
+    registry = Store(attempt.parents[2] / "intake") if installed else controller.store
+    identity = digest([config.get("origin"), record["story"]["id"], record["revision"]])
+    from .purifier import compare_publication
+    try:
+        with registry.transaction():
+            previous = registry.get_effect("publication_revision", identity)
+            compare_publication(record, previous)
+            registry.effect("publication_revision", identity, {"record": record})
+    finally:
+        if installed:
+            registry.close_thread()
+
+
+def v3_start(controller, args, requested, transport):
+    key = args.issue
+    run = args.id or ("launch-" + hashlib.sha256(f"{key}/{args.operation}".encode()).hexdigest()[:40]
+                      if args.operation else uuid.uuid4().hex)
+    TypeAdapter(Identifier).validate_python(run)
+    if args.prepared:
+        raise PublicationError("invalid_arguments", "This profile reads the current Jira publication.")
+    # A caller racing intake waits until a durable checkpoint exists. The driver
+    # retains the same lock while running, so duplicate callers never spawn it.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            with controller.store.exclusive(run) as lock:
+                try:
+                    state = controller.status(run)
+                except KeyError:
+                    issue = publication(controller.profile, key, transport=transport)
+                    selected = authorized_assignments(issue, controller.profile["repos"] if args.product else [args.repo])
+                    state = controller.start_input(run, key, selected, product=args.product,
+                                                   reuse_from=args.reuse_from, verified_issue=issue)
+                    if not issue["purifier_blockers"]:
+                        from .operator import start_context
+                        environment, context = start_context(args.directory, controller.profile)
+                        context.update(kind=state["kind"], assignments=state["assignments"])
+                        failures = [row for row in preflight_check(environment, context, before_snapshot=True) if not row["passed"]]
+                        if failures:
+                            raise PublicationError("preflight_failed", "Run doctor to inspect the failed start checks.")
+                        if not issue["criteria"]:
+                            raise PublicationError("empty_effective_scope", "The current publication has no effective work.")
+                    state["launch_operation"] = args.operation
+                    remember_publication(controller, issue)
+                    state = controller.begin(state, requested_ns=requested)
+                else:
+                    check_start_identity(state, key, args)
+                    os.environ.pop("DEV_FACTORY_JIRA_AUTHORIZATION", None)
+                if state["status"] in ("preparing", "preparation_failed"):
+                    if args.foreground:
+                        state = controller._resume(state)
+                    else:
+                        _spawn(controller, args.directory, state, lock)
+                if state["status"] == "paused":
+                    notify(controller, state)
+                return controller.store.progress(run, owned=not args.foreground and state["status"] in
+                                                 ("preparing", "preparation_failed"))
+        except BlockingIOError:
+            try:
+                state = controller.status(run)
+            except KeyError:
+                if time.monotonic() >= deadline:
+                    raise PublicationError("launch_pending", "Jira intake is in progress. Retry this same operation.") from None
+                time.sleep(0.05)
+            else:
+                check_start_identity(state, key, args)
+                return controller.store.progress(run, owned=controller.store.active(run))
+
+
+def check_start_identity(state, key, args):
+    kind = "product" if args.product else "repository"
+    if (state["key"] != key or state["kind"] != kind or state.get("launch_operation") != args.operation or
+            not args.product and state["authorized"] != [args.repo]):
+        raise PublicationError("launch_identity_conflict", "This run ID already belongs to another launch operation.")
+
+
+def v3_resume(controller, args, transport):
+    if args.prepared:
+        raise PublicationError("invalid_arguments", "Manual resume reads the current Jira publication.")
+    try:
+        with controller.store.exclusive(args.run) as lock:
+            try:
+                state = controller.status(args.run)
+            except KeyError:
+                raise PublicationError("unknown_run", "No accepted Jira-backed run has that ID.") from None
+            if state["parent"]:
+                raise PublicationError("invalid_arguments", "Resume through the product run.")
+            issue = publication(controller.profile, state["key"], state["issue"]["purifier"], transport)
+            remember_publication(controller, issue)
+            restarting = (state["status"] not in ("done", "ready", "frozen") and adopt(controller, state, issue))
+            if restarting:
+                _spawn(controller, args.directory, state, lock)
+            else:
+                notify(controller, state)
+            return controller.store.progress(args.run, owned=restarting)
+    except BlockingIOError:
+        return controller.store.progress(args.run, owned=True)
+
+
+def main(jira_transport=None):
     requested = time.time_ns()
     parser = argparse.ArgumentParser(description="Run the local Dev Factory skeleton")
     parser.add_argument("directory", type=Path, help="local fixture directory")
@@ -76,6 +201,7 @@ def main():
     scope.add_argument("--repo")
     scope.add_argument("--product", action="store_true")
     start.add_argument("--id")
+    start.add_argument("--operation", type=TypeAdapter(Identifier).validate_python)
     start.add_argument("--prepared", type=Path)
     start.add_argument("--reuse-from")
     start.add_argument("--foreground", action="store_true")
@@ -140,7 +266,14 @@ def main():
         if args.action == "_drive":
             drive_owned(controller, args.run, args.descriptor)
             return 0
-        if args.action == "start":
+        if args.action in ("start", "resume") and "jira_handoff" in controller.profile:
+            try:
+                state = (v3_start(controller, args, requested, jira_transport) if args.action == "start" else
+                         v3_resume(controller, args, jira_transport))
+            except PublicationError as exc:
+                print(json.dumps({"status": "blocked", **exc.diagnostic()}, indent=2))
+                return 2
+        elif args.action == "start":
             key = TypeAdapter(Identifier).validate_python(args.issue)
             file = args.prepared or prepared_path(args.directory, key)
             prepared = load_prepared(file, key)
@@ -202,12 +335,12 @@ def main():
             state = controller.continue_product(args.run, assignments)
         else:
             state = getattr(controller, args.action)(args.run)
-    fields = ["id", "status", "reason", "detail", "sha", "blocked", "prepared_revision", "initial_git",
+    fields = ["id", "launch_operation", "status", "reason", "detail", "sha", "blocked", "prepared_revision", "initial_git",
               "release_status", "local_delivery", "version", "progress", "publications"]
     detailed = (args.action in ("continue-product", "freeze", "reconcile")
                 or getattr(args, "foreground", False) or getattr(args, "detail", False))
     if detailed or state["status"] in ("paused", "done", "ready", "frozen"):
-        fields += ["saved", "checked", "story_review", "release_inputs"]
+        fields += ["saved", "checked", "story_review", "release_inputs", "publication_history", "replan_report", "local_delivery"]
     if detailed:
         fields.append("manifest")
     print(json.dumps({key: state[key] for key in fields if key in state},

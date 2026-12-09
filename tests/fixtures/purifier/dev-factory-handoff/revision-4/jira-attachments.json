@@ -1,0 +1,15 @@
+[
+  {
+    "self": "https://jira.example.test/rest/api/3/attachment/30005",
+    "id": "30005",
+    "filename": "purifier-analysis-DEMO-42.yaml",
+    "author": {
+      "accountId": "acct-dev-dan",
+      "displayName": "Dan Developer (synthetic)"
+    },
+    "created": "2026-12-08T10:16:00.000+0000",
+    "size": 4634,
+    "mimeType": "application/x-yaml",
+    "content": "https://jira.example.test/rest/api/3/attachment/content/30005"
+  }
+]

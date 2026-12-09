@@ -1,0 +1,123 @@
+{
+  "startAt": 0,
+  "maxResults": 50,
+  "total": 4,
+  "comments": [
+    {
+      "self": "https://jira.example.test/rest/api/3/issue/100042/comment/10100",
+      "id": "10100",
+      "author": {
+        "accountId": "acct-dev-dan",
+        "displayName": "Dan Developer (synthetic)"
+      },
+      "updateAuthor": {
+        "accountId": "acct-dev-dan",
+        "displayName": "Dan Developer (synthetic)"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Development started. Compromise for Q-1 until the PO answers: delete the removed participant’s answers permanently."
+              }
+            ]
+          }
+        ]
+      },
+      "created": "2026-11-28T09:00:00.000+0000",
+      "updated": "2026-11-28T09:00:00.000+0000"
+    },
+    {
+      "self": "https://jira.example.test/rest/api/3/issue/100042/comment/10101",
+      "id": "10101",
+      "author": {
+        "accountId": "acct-po-olivia",
+        "displayName": "Olivia Product (synthetic PO)"
+      },
+      "updateAuthor": {
+        "accountId": "acct-po-olivia",
+        "displayName": "Olivia Product (synthetic PO)"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Answer to Q-1: a removed participant’s answers must be kept in storage (soft delete). They are excluded from scores and counters, and come back if the participant is added again."
+              }
+            ]
+          }
+        ]
+      },
+      "created": "2026-12-01T14:30:00.000+0000",
+      "updated": "2026-12-01T14:30:00.000+0000"
+    },
+    {
+      "self": "https://jira.example.test/rest/api/3/issue/100042/comment/10102",
+      "id": "10102",
+      "author": {
+        "accountId": "acct-guest-gary",
+        "displayName": "Gary Guest (synthetic, not tracked)"
+      },
+      "updateAuthor": {
+        "accountId": "acct-guest-gary",
+        "displayName": "Gary Guest (synthetic, not tracked)"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looks good to me."
+              }
+            ]
+          }
+        ]
+      },
+      "created": "2026-12-02T08:00:00.000+0000",
+      "updated": "2026-12-02T08:00:00.000+0000"
+    },
+    {
+      "self": "https://jira.example.test/rest/api/3/issue/100042/comment/10103",
+      "id": "10103",
+      "author": {
+        "accountId": "acct-qa-quinn",
+        "displayName": "Quinn Tester (synthetic)"
+      },
+      "updateAuthor": {
+        "accountId": "acct-qa-quinn",
+        "displayName": "Quinn Tester (synthetic)"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "From testing: I think answers should be kept too."
+              }
+            ]
+          }
+        ]
+      },
+      "created": "2026-12-02T09:00:00.000+0000",
+      "updated": "2026-12-02T09:00:00.000+0000"
+    }
+  ]
+}

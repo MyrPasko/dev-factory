@@ -1,0 +1,33 @@
+{
+  "revision": 2,
+  "analysis_sha256": "841efcdf12dc1a5162bcd29967393f4c6d937c17d0e17382e1242e50961ba4e9",
+  "analyzed_at": "2026-12-08T10:04:00.000Z",
+  "published_at": "2026-12-08T10:06:00.000Z",
+  "replan": "none",
+  "withdrawn_replan": {
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "revision": 1,
+    "reason": "Re-analysis changed the meaning of a requirement the replan depends on; a new replan needs the Developer’s explicit adoption.",
+    "changed_sources": [],
+    "changed_ids": [
+      "ITEM-002"
+    ]
+  },
+  "source_snapshot_digest": "7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614",
+  "publication_comment_id": "20001",
+  "open_blockers": [
+    "B-PRE-001"
+  ],
+  "blocker_coverage": [],
+  "still_blocking": [
+    {
+      "id": "B-PRE-001",
+      "requirements": [
+        "ITEM-002",
+        "ITEM-003"
+      ]
+    }
+  ],
+  "expected_dev_factory_outcome": "pause",
+  "reason": "The adoption no longer applies: ITEM-002 changed meaning. The replan is withdrawn and B-PRE-001 is open again, so the run stays paused until the Developer adopts a new replan."
+}
