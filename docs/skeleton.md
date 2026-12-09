@@ -158,7 +158,6 @@ pair=$(mktemp -d)
 python -m devfactory.compare --context-demo "$pair/demo" --output "$pair/context.json"
 ```
 
-
 ## Jira-backed v3 evidence
 
 The [v3 Local Dev route](local-dev.md#jira-backed-v3) uses current Jira REST

@@ -20,8 +20,9 @@ Repository and joint gates bind approvals to the tested revisions and artifacts.
 
 The repeatable suite uses synthetic stories, scripted workers and disposable
 Git repositories. It covers Jira intake through a controlled transport and
-executes newly created checks and fixtures on exact local candidate revisions. It exercises the GitHub adapter with real local pushes and
-controlled GitHub responses. Installed profiles can select GitHub delivery.
+executes newly created checks and fixtures on exact local candidate revisions.
+It exercises the GitHub adapter with real local pushes and controlled GitHub
+responses. Installed profiles can select GitHub delivery.
 An authenticated Claude smoke, a dedicated integration environment and a
 separately authorized hosted PR run supply live compatibility evidence.
 

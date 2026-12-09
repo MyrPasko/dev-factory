@@ -35,6 +35,28 @@ class MockJira:
         self.contents = {**self.source_bytes, **{a["id"]: (HANDOFF / path / a["filename"]).read_bytes()
                                               for a in self.attachments if a["id"] not in self.source_bytes}}
 
+    def rewrite_package(self, change):
+        """Modify one synthetic publication and recompute its attachment metadata."""
+        record_block = self.comments[-1]["body"]["content"][-1]["content"][0]
+        record = json.loads(record_block["text"])
+        analysis_data = yaml.safe_load(self.contents[record["analysis"]["attachment_id"]])
+        replan_data = yaml.safe_load(self.contents[record["replan"]["attachment_id"]]) if record["replan"] != "none" else None
+        change(analysis_data, replan_data)
+
+        def publish(ref, document):
+            attachment_id = ref["attachment_id"]
+            content = yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode()
+            self.contents[attachment_id] = content
+            ref.update(size=len(content), sha256=jira_snapshot.sha256(content))
+            attachment = next(row for row in self.attachments if row["id"] == attachment_id)
+            attachment["size"] = len(content)
+
+        publish(record["analysis"], analysis_data)
+        if replan_data:
+            replan_data["analysis"]["sha256"] = record["analysis"]["sha256"]
+            publish(record["replan"], replan_data)
+        record_block["text"] = json.dumps(record)
+
     def __call__(self, method, url, body):
         assert method == "GET" and body is None, (method, url)
         path = urlsplit(url)
@@ -67,7 +89,11 @@ class PurifierTest(unittest.TestCase):
                 issue = self.reader.read("DEMO-42", pinned)
                 pinned = issue["purifier"]
                 self.assertEqual(issue["revision"], str(revision))
-                self.assertEqual(list(issue["purifier_blockers"]), ["B-PRE-001"] if revision == 1 else [])
+                expected = read(f"revision-{revision}/expected.json")
+                self.assertEqual(pinned["record"]["analysis"]["sha256"], expected["analysis_sha256"])
+                self.assertEqual(pinned["analysis"]["source_snapshot"]["digest"], expected["source_snapshot_digest"])
+                self.assertEqual([{"id": identity, "requirements": value["requirements"]}
+                                  for identity, value in issue["purifier_blockers"].items()], expected["still_blocking"])
                 self.assertEqual("ITEM-003" in issue["criteria"], revision in (1, 4))
                 self.assertEqual(pinned["analysis"]["decisions"][0]["status"], "superseded")
                 if revision in (2, 3):

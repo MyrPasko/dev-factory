@@ -134,6 +134,81 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         self.assertEqual(len(adopted["publication_history"]), 1)
         self.assertEqual(adopted["publication_history"][0]["resolved_blockers"], ["B-PRE-001"])
 
+    def test_unknown_scope_pauses_and_interrupted_adoption_rolls_back(self):
+        def unknown(analysis, _):
+            analysis["blockers"][0]["affected_requirements"] = []
+        self.mock.rewrite_package(unknown)
+        code, result = self.invoke("start", "DEMO-42", "--product", "--id", "unscoped")
+        self.assertEqual(code, 2)
+        self.assertTrue(result["detail"]["B-PRE-001"]["unknown_scope"])
+        self.assertNotIn("initial_git", result)
+        self.mock.use("revision-2")
+        code, result = self.invoke("resume", "unscoped")
+        self.assertEqual((code, result["reason"]), (2, "resume_blocker_unresolved"))
+
+        # An authorized, explicit availability marker can resolve unknown scope.
+        self.mock.use("revision-4")
+        with patch.object(Store, "save_preparation", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.invoke("resume", "unscoped")
+        state = self.controller.status("unscoped")
+        self.assertEqual((state["status"], state["prepared_revision"]), ("paused", "1"))
+        self.assertIsNone(self.controller.store.get_effect("purifier_package", "unscoped/4"))
+        with patch.object(cli, "spawn") as spawn:
+            self.assertEqual(self.invoke("resume", "unscoped")[1]["prepared_revision"], "4")
+            self.assertEqual(self.invoke("resume", "unscoped")[1]["prepared_revision"], "4")
+        self.assertEqual(len(self.controller.status("unscoped")["publication_history"]), 1)
+
+    def test_manual_resume_keeps_git_pins_and_checks_the_scope_again(self):
+        from argparse import Namespace
+        from devfactory.purifier import PublicationError
+        self.mock.use("revision-2")
+        args = Namespace(product=True, id="pinned-resume", operation=None, prepared=None, directory=self.fixture,
+                         issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
+        driver = self.controller
+        worker = driver.worker.run
+        def ask(role, request, checkout):
+            if role == "planner" and request["scope"] == "repository" and request["assignments"][0]["repo"] == "api-tests":
+                return {"verdict": "clarify", "question": {"criterion": "ITEM-001", "evidence": "Q-91",
+                        "request": "Can the admin remove a participant from a small cycle?",
+                        "impact": "material", "assumption": "ask Purifier"}}
+            return worker(role, request, checkout)
+        with patch.object(driver.worker, "run", side_effect=ask):
+            paused = cli.v3_start(driver, args, time.time_ns(), self.mock)
+        original = paused["initial_git"]
+        self.assertEqual(paused["reason"], "worker_clarification")
+        api = self.fixture / "api"
+        git(api, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-m", "Unrelated upstream change")
+        git(api, "push", str(self.fixture / "api.git"), "main")
+        self.assertNotEqual(git(api, "rev-parse", "HEAD"), original["api"])
+        self.mock.use("revision-3")
+        with self.assertRaisesRegex(PublicationError, "does not resolve"):
+            cli.v3_resume(driver, Namespace(run=paused["id"], prepared=None, directory=self.fixture), self.mock)
+        def clarify(analysis, _):
+            analysis["questions"].append({"id": "Q-91", "question": "Can the admin remove a participant from a small cycle?",
+                                           "why": "The scenario came up in the repository.", "affected_requirements": ["ITEM-001"],
+                                           "status": "answered", "answered_by": "CLAR-091"})
+            analysis["clarifications"].append({"id": "CLAR-091", "authority": "po", "author_account_id": "acct-po-olivia",
+                "statement": "An admin may remove a participant even from a two-person cycle.", "question_id": "Q-91",
+                "affected_requirements": ["ITEM-001"], "supersedes": [{"id": "ITEM-001", "kind": "requirement"}],
+                "sources": [{"source": "DEMO-42/comment/10101"}]})
+        self.mock.rewrite_package(clarify)
+        # Simulate a later publication after the previously observed revision 3.
+        block = self.mock.comments[-1]["body"]["content"][-1]["content"][0]
+        record = json.loads(block["text"])
+        record["revision"] = 4
+        block["text"] = json.dumps(record)
+        resume = Namespace(run=paused["id"], prepared=None, directory=self.fixture)
+        with patch.object(cli, "spawn", side_effect=lambda *args: driver._resume(driver.status(paused["id"]))):
+            result = cli.v3_resume(driver, resume, self.mock)
+        self.assertEqual(result["status"], "done", result.get("detail"))
+        self.assertEqual(result["initial_git"], original)
+        self.assertEqual(result["publication_history"][0]["affected_requirements"], ["ITEM-001"])
+        self.assertTrue(result["story_review"]["accepted"])
+        self.assertEqual(result["checked"]["evidence"]["scenarios"]["ITEM-001"]["revisions"]["api"],
+                         result["local_delivery"]["candidates"]["api"]["sha"])
+
     def test_approved_new_test_and_fixture_execute_through_joint_gate(self):
         self.mock.use("revision-2")
         calls = dict(product=True, id="review-v3", operation=None, prepared=None,
