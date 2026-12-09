@@ -76,7 +76,9 @@ These defaults use the model catalog of Claude Code 2.1.326. Model access for a 
 
 ### Product role sessions
 
-A prepared product keeps one Claude conversation and working directory per role and attempt. The planner and its evaluator reopen independent conversations when revising a proposal for the same story revision and pinned sources. A new prepared revision opens fresh conversations. The reviewer can reopen its conversation to assess a newly requested observation on the same contract, candidate SHAs, packages, images and environment. Changing any of those identities starts a new review. Every turn refreshes the relevant Git checkouts and evidence files. Sessions close at completed delivery. An interrupted attempt reuses its checkpointed UUID and directory. The planner retains its existing limit of two timed calls.
+A prepared product keeps one Claude conversation and working directory per role and attempt. The planner and its evaluator reopen independent conversations when revising a proposal for the same story revision and pinned sources. A new prepared revision opens fresh conversations. The reviewer can reopen its conversation to assess a newly requested observation on the same contract, candidate SHAs, packages, images and environment. Changing any of those identities starts a new review. Every turn refreshes the relevant Git checkouts and evidence files. Sessions close at completed delivery. An interrupted attempt reuses its checkpointed UUID and directory.
+
+Each planning invocation must produce its own required source read receipts. If the first response in a step comes from a resumed conversation and Claude submits a plan or accepts one without a successful read of a staged source, the driver prompts the same role once for fresh reads within the existing per-step attempt budget. An explicit source failure or another missing receipt still pauses the run.
 
 ## Prepared story input
 

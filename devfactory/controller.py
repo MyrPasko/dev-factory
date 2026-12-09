@@ -935,9 +935,10 @@ class Controller:
                             pause(s, "verification_feasibility", role, {"failures": runner_errors})
                             return
                         request["plan_diagnostics"] += runner_errors
+            call_reason = s["next"]
             for attempt in range(3):
                 try:
-                    with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:
+                    with self._operation(s, "worker", role, call_reason) as call:
                         call.update(configured_model=request["model"], configured_effort=request["effort"])
                         if session:
                             request["session"] = {"id": session["id"], "resume": session["sent"]}
@@ -954,6 +955,15 @@ class Controller:
                                     out = {"verdict": "source_unavailable", "source": missing}
                             if out["verdict"] == "source_unavailable" and out["source"] not in staged_evidence:
                                 raise ReportError("Report a source ID from requirement_evidence.")
+                            missing_read = call.get("unobserved_requirement_source")
+                            if attempt == 0 and call.get("resumed") and staged_evidence.get(missing_read, {}).get("path"):
+                                request["source_read_retry"] = (
+                                    f"This invocation received no successful Read result for {missing_read}. Use Read to "
+                                    "inspect every required local source at its staged path before returning a verdict."
+                                )
+                                self.store.event(s, role, "source_read_retry", f"source/{missing_read}")
+                                call_reason = "source_read_retry"
+                                continue
                         if (s["kind"] == "repository" and not s["parent"] and role == "planner"
                                 and out["verdict"] == "propose"):
                             errors = candidate_checks.plan_errors(
@@ -991,6 +1001,8 @@ class Controller:
                     return
                 except (ValidationError, json.JSONDecodeError, KeyError, ReportError) as exc:
                     self.store.event(s, role, "invalid_result", f"schema/{role}/{attempt + 1}")
+                    call_reason = "schema_retry"
+                    request.pop("source_read_retry", None)
                     request["validation_feedback"] = (
                         str(exc) if isinstance(exc, ReportError) else "The previous result did not match the supplied role schema."
                     )

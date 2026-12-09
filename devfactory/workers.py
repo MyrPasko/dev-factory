@@ -102,5 +102,8 @@ class ClaudeWorker:
                 return blocker
             missing = unavailable(evidence, access.observed)
             if missing:
+                if call is not None:
+                    call["unobserved_requirement_source"] = missing
+                    persist(call)
                 return {"verdict": "source_unavailable", "source": missing}
         return response
