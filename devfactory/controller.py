@@ -802,6 +802,10 @@ class Controller:
                 and (failures := candidate_checks.capability_errors(self.profile))):
             pause(s, "verification_feasibility", role, {"failures": failures})
             return
+        if (role == "planner" and s["issue"].get("purifier") and s["kind"] == "repository" and not s["parent"]
+                and not any(s["repo"] in config["repos"] for config in self.profile.get("candidate_runners", {}).values())):
+            pause(s, "verification_feasibility", role, {"failures": ["Configure an authorized candidate runner for this repository."]})
+            return
         if shared and role == "planner" and not self._verify_feasibility(s):
             return
         if shared and role in ("planner", "plan_evaluator"):
@@ -885,8 +889,13 @@ class Controller:
                     if role == "plan_evaluator":
                         request["plan_diagnostics"] = planning.contract_errors(
                             s["plan"], s["issue"], sources, cwd, s.get("contract"))
-                        request["plan_diagnostics"] += candidate_checks.plan_errors(
+                        runner_errors = candidate_checks.plan_errors(
                             self, s, s["plan"], tree=lambda repo: (cwd / repo, sources[repo]["sha"]))
+                        if (runner_errors and s["issue"].get("purifier") and not self.profile.get("candidate_runners")
+                                and not self.profile.get("integration", {}).get("evidence", {}).get("scenarios")):
+                            pause(s, "verification_feasibility", role, {"failures": runner_errors})
+                            return
+                        request["plan_diagnostics"] += runner_errors
             for attempt in range(3):
                 try:
                     with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:

@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from datetime import datetime
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 import yaml
@@ -42,6 +42,12 @@ class WireYAML(_StrictYAML):
 
 
 WireYAML.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), "tTfF")
+
+
+
+def utc_order(value):
+    # The wire timestamp permits arbitrary fractional precision.
+    return value[:19], value[20:-1].rstrip("0")
 
 
 def unique_json(pairs):
@@ -230,7 +236,7 @@ class JiraHandoff:
                 managed.add(record["replan"]["attachment_id"])
             sources = [c for c in comments if c["id"] != publisher["id"]]
             validate_analysis(analysis, sources)
-            require(datetime.fromisoformat(analysis["analyzed_at"]) <= datetime.fromisoformat(record["published_at"]),
+            require(utc_order(analysis["analyzed_at"]) <= utc_order(record["published_at"]),
                     "Analysis timestamp is after publication")
             kind, current_metadata, attachments = self.snapshot(key, record, analysis, sources, managed)
             require(all(current_metadata.get(aid) == metadata[aid] for aid in managed),
@@ -245,6 +251,8 @@ class JiraHandoff:
                                    analysis_bytes, replan_bytes)
         except PublicationError:
             raise
+        except HTTPError as exc:
+            raise PublicationError("publication_unverifiable", f"Jira read returned HTTP {exc.code}") from None
         except (OSError, KeyError, TypeError, AttributeError, ValueError, RecursionError) as exc:
             raise PublicationError("publication_unverifiable", f"Could not verify Jira data ({type(exc).__name__})") from None
 
@@ -346,6 +354,12 @@ def validate_analysis(analysis, comments):
         else:
             require(reply is None, f"{question['id']} is open and names an answer")
     for blocker in blockers.values():
+        resolution = clarifications.get(blocker.get("resolved_by"))
+        if resolution:
+            require(blocker["status"] == "resolved" and
+                    (not blocker.get("question_id") or resolution.get("question_id") == blocker["question_id"]) and
+                    set(blocker["affected_requirements"]) <= set(resolution["affected_requirements"]),
+                    f"{blocker['id']} names a resolution outside its scope")
         prerequisite = prerequisites.get(blocker.get("prerequisite_id"))
         if prerequisite:
             require(set(blocker["affected_requirements"]) <= set(prerequisite["blocks_requirements"]),
@@ -367,17 +381,17 @@ def validate_replan(record, analysis, replan):
             and replan["analysis"]["sha256"] == record["analysis"]["sha256"], "Replan analysis binding mismatch")
     adoption = replan["adoption"]
     against = adoption["adopted_against"]
-    analyzed, adopted, published = map(datetime.fromisoformat,
+    analyzed, adopted, published = map(utc_order,
                                         (analysis["analyzed_at"], adoption["adopted_at"], record["published_at"]))
-    require(datetime.fromisoformat(against["analyzed_at"]) <= adopted <= published and analyzed <= published,
+    require(utc_order(against["analyzed_at"]) <= adopted <= published and analyzed <= published,
             "Developer adoption chronology is invalid")
     rebinding = replan.get("rebinding")
     related = set()
     if against["analysis_sha256"] == replan["analysis"]["sha256"]:
-        require(datetime.fromisoformat(against["analyzed_at"]) == analyzed and not rebinding,
+        require(utc_order(against["analyzed_at"]) == analyzed and not rebinding,
                 "Original Developer adoption does not match the analysis")
     else:
-        require(rebinding and analyzed <= datetime.fromisoformat(rebinding["confirmed_at"]) <= published
+        require(rebinding and analyzed <= utc_order(rebinding["confirmed_at"]) <= published
                 and rebinding["from_analysis_sha256"] != replan["analysis"]["sha256"],
                 "Replan is missing a valid Purifier equivalence confirmation")
     blockers = index(analysis["blockers"], "blockers")

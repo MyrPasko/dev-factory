@@ -225,6 +225,21 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         self.assertEqual(outcome["replan_report"][0]["label"], "Replaced by replan")
         self.assertEqual(outcome["replan_report"][1]["label"], "Outside the scope of this run")
 
+    def test_missing_runner_pauses_before_repository_dispatch(self):
+        from argparse import Namespace
+        profile = self.fixture / "profile.json"
+        config = json.loads(profile.read_text())
+        config.pop("candidate_runners")
+        profile.write_text(json.dumps(config))
+        driver = cli.build(self.fixture, worker=self.controller.worker)
+        self.mock.use("revision-2")
+        args = Namespace(product=True, id="without-runner", operation=None, prepared=None,
+                         directory=self.fixture, issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
+        result = cli.v3_start(driver, args, time.time_ns(), self.mock)
+        self.assertEqual(result["reason"], "verification_feasibility")
+        self.assertEqual(result["children"], {})
+        self.assertTrue(result["detail"]["failures"])
+
     def test_concurrent_launch_reuses_one_dispatch_and_deliberate_launch_is_distinct(self):
         from argparse import Namespace
         self.mock.use("revision-2")

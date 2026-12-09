@@ -188,6 +188,15 @@ class PurifierTest(unittest.TestCase):
         self.assertEqual(revised["purifier_blockers"]["B-PRE-001"]["requirements"], [])
         self.assertTrue(revised["purifier_blockers"]["B-PRE-001"]["unknown_scope"])
 
+    def test_blocker_resolution_requires_a_scoped_clarification(self):
+        def unrelated(analysis, _):
+            analysis["blockers"].append({"id": "B-UNRELATED", "kind": "requirement_issue",
+                "title": "Another blocker", "description": "A separate eligibility rule",
+                "affected_requirements": ["ITEM-001"], "status": "resolved", "resolved_by": "CLAR-001"})
+        self.mock.rewrite_package(unrelated)
+        with self.assertRaisesRegex(PublicationError, "resolution outside its scope"):
+            self.reader.read("DEMO-42")
+
     def test_snapshot_vectors(self):
         for path in (FIXTURES / "source-snapshot").glob("*.json"):
             with self.subTest(path=path.name):

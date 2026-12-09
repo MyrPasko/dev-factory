@@ -29,7 +29,10 @@ def explicitly_resolved(old_issue, incoming, identity):
         return prerequisites.get(previous["prerequisite_id"], {}).get("status") == "available"
     if previous.get("question_id"):
         question = questions.get(previous["question_id"], {})
-        return question.get("status") == "answered" and bool(question.get("answered_by"))
+        if question.get("status") == "answered" and question.get("answered_by"):
+            answer = index(analysis["clarifications"], "clarifications")[question["answered_by"]]
+            old_answer = index(old_analysis["clarifications"], "clarifications").get(question["answered_by"])
+            return answer != old_answer and set(previous["affected_requirements"]) <= set(answer["affected_requirements"])
     return identity == "requirements-readiness" and analysis["requirements_readiness"]["verdict"] == "READY"
 
 

@@ -72,6 +72,11 @@ def plan_errors(controller, state, plan, *, tree=None):
                 bare, "--literal-pathspecs", "ls-tree", sha, "--", path) for path in paths):
             errors.append(f"Candidate check {name} needs a test or fixture on the base SHA or permission to create it.")
         supplied.add(binding)
+    configured_scenarios = profile.get("integration", {}).get("evidence", {}).get("scenarios")
+    if state["kind"] == "product" and configured_scenarios:
+        # The existing joint runner can observe these requirements. Product Review
+        # still requires the exact fact in a passing named receipt.
+        scenario_only.clear()
     for criterion, observation in sorted(scenario_only - supplied):
         errors.append(f"Select an authorized candidate check for {criterion}, observation {observation}.")
     return errors

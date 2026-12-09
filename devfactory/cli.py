@@ -69,7 +69,12 @@ def _spawn(controller, directory, state, lock):
 
 
 def publication(profile, key, previous=None, transport=None):
-    reader = JiraHandoff.from_profile(profile, transport)
+    try:
+        reader = JiraHandoff.from_profile(profile, transport)
+    except PublicationError:
+        raise
+    except (ValueError, KeyError, TypeError):
+        raise PublicationError("publication_unverifiable", "Check the profile's Jira origin and publisher settings.") from None
     # Only the intake reader needs the credential. Probes and detached workers never inherit it.
     os.environ.pop("DEV_FACTORY_JIRA_AUTHORIZATION", None)
     return reader.read(key, previous)
