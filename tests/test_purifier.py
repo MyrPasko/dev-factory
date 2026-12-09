@@ -51,9 +51,14 @@ class MockJira:
             attachment = next(row for row in self.attachments if row["id"] == attachment_id)
             attachment["size"] = len(content)
 
+        previous_analysis_sha = record["analysis"]["sha256"]
         publish(record["analysis"], analysis_data)
         if replan_data:
-            replan_data["analysis"]["sha256"] = record["analysis"]["sha256"]
+            analysis_sha = record["analysis"]["sha256"]
+            replan_data["analysis"]["sha256"] = analysis_sha
+            adoption = replan_data["adoption"]["adopted_against"]
+            if adoption["analysis_sha256"] == previous_analysis_sha:
+                adoption["analysis_sha256"] = analysis_sha
             publish(record["replan"], replan_data)
         record_block["text"] = json.dumps(record)
 
@@ -99,6 +104,65 @@ class PurifierTest(unittest.TestCase):
                 if revision in (2, 3):
                     self.assertIn("permanent-delete", issue["criteria"]["ITEM-002"])
                     self.assertEqual(issue["replan_dispositions"]["ITEM-003"]["label"], "Outside the scope of this run")
+
+    def test_team_lead_and_designer_apply_scoped_product_supersession(self):
+        baseline = self.reader.read("DEMO-42")
+        for authority in ("tlm", "designer"):
+            with self.subTest(authority=authority):
+                self.mock.use("revision-1")
+
+                def clarify(analysis, _):
+                    analysis["authorities"][0]["authority"] = authority
+                    clarification = analysis["clarifications"][0]
+                    clarification["authority"] = authority
+                    clarification["supersedes"].append({"kind": "requirement", "id": "ITEM-002"})
+                    requirement = next(row for row in analysis["requirements"] if row["id"] == "ITEM-002")
+                    requirement.update(description="Permanently delete the answers.",
+                                       expected_outcome="No answers remain stored.")
+
+                self.mock.rewrite_package(clarify)
+                issue = self.reader.read("DEMO-42")
+                analysis = issue["purifier"]["analysis"]
+                clarification = analysis["clarifications"][0]
+                self.assertEqual(analysis["decisions"][0]["status"], "superseded")
+                self.assertEqual(issue["criteria"]["ITEM-001"], baseline["criteria"]["ITEM-001"])
+                self.assertIn(clarification["statement"], issue["criteria"]["ITEM-002"])
+                self.assertNotIn("No answers remain stored", issue["criteria"]["ITEM-002"])
+                answer = next(row for row in issue["answers"] if row["criterion"] == "ITEM-002")
+                self.assertEqual((answer["id"], answer["authority"]), (clarification["id"], authority))
+                self.assertEqual(issue["purifier_blockers"], baseline["purifier_blockers"])
+
+                self.mock.use("revision-2")
+                self.mock.rewrite_package(clarify)
+                replanned = self.reader.read("DEMO-42", issue["purifier"])
+                self.assertIn("permanent-delete", replanned["criteria"]["ITEM-002"])
+                self.assertEqual(replanned["purifier"]["analysis"]["clarifications"][0], clarification)
+                self.assertEqual(replanned["purifier_blockers"], {})
+
+    def test_new_authorities_still_require_the_declared_role_comment_author_and_scope(self):
+        cases = {
+            "declaration": "no verified product authority",
+            "provenance": "invalid Jira comment provenance",
+            "scope": "supersedes a requirement outside its scope",
+        }
+        for authority in ("tlm", "designer"):
+            for case, message in cases.items():
+                with self.subTest(authority=authority, case=case):
+                    self.mock.use("revision-1")
+
+                    def clarify(analysis, _):
+                        clarification = analysis["clarifications"][0]
+                        clarification["authority"] = authority
+                        if case != "declaration":
+                            analysis["authorities"][0]["authority"] = authority
+                        if case == "provenance":
+                            clarification["sources"] = [{"source": "DEMO-42/comment/10100"}]
+                        elif case == "scope":
+                            clarification["supersedes"].append({"kind": "requirement", "id": "ITEM-001"})
+
+                    self.mock.rewrite_package(clarify)
+                    with self.assertRaisesRegex(PublicationError, message):
+                        self.reader.read("DEMO-42")
 
     def test_partial_coverage_and_material_withdrawal(self):
         self.mock.use("scenarios/partial-replan/revision-1")

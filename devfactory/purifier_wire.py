@@ -31,7 +31,7 @@ DecisionId = Annotated[str, Field(pattern=r"^DEC-[A-Z0-9-]+$")]
 ReplanId = Annotated[str, Field(pattern=r"^RSR-[A-Za-z0-9-]+$")]
 Positive = Annotated[int, Field(ge=1)]
 Items = Annotated[list[ItemId], AfterValidator(unique)]
-Authority = Literal["po", "pm"]
+Authority = Literal["po", "pm", "tlm", "designer"]
 
 
 class Wire(BaseModel):

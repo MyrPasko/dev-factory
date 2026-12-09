@@ -21,6 +21,13 @@ from worker and verifier processes. Each issue deployment pins a release and
 profile. The publication carries its own list of eligible clarification
 authors.
 
+In `purifier-full-analysis/1`, both authority fields accept `po`, `pm`,
+`tlm` and `designer`. All four roles use the same supersession rule. The
+analysis must declare the Jira account with the claimed role, and that
+account must have written the cited comments. The clarification applies
+within its `affected_requirements`, including API or data requirements
+when the declared authority is `designer`.
+
 The explicit skill installer registers the absolute driver path in the personal
 Claude configuration and copies the reviewed [skill source](../integrations/claude/SKILL.md).
 Use `--claude-config` for an isolated configuration. Use `--local-dev` instead
