@@ -879,6 +879,8 @@ class Controller:
         product_planner = s["kind"] == "product" and role == "planner"
         if s["kind"] == "product" and role in evidence.PLANNING_ROLES:
             request["timeout_seconds"] = 3600
+        elif s["kind"] == "repository" and role == "planner":
+            request["timeout_seconds"] = 1800
         staged_evidence = {}
         with ExitStack() as stack:
             if s["kind"] == "repository":

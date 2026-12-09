@@ -84,8 +84,12 @@ class SessionTests(unittest.TestCase):
         def instrument(controller, interrupt=False):
             scripted = controller.worker.run
             def visit(role, request, directory):
-                if role in ("planner", "plan_evaluator"):
-                    self.assertEqual(request.get("timeout_seconds"), 3600 if request["scope"] == "product" else None)
+                if request["scope"] == "product" and role in ("planner", "plan_evaluator"):
+                    self.assertEqual(request.get("timeout_seconds"), 3600)
+                elif request["scope"] == "repository" and role == "planner":
+                    self.assertEqual(request.get("timeout_seconds"), 1800)
+                elif request["scope"] == "repository" and role == "plan_evaluator":
+                    self.assertNotIn("timeout_seconds", request)
                 out = scripted(role, request, directory)
                 if request["scope"] != "product":
                     return out
