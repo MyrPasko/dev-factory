@@ -86,10 +86,12 @@ class SessionTests(unittest.TestCase):
             def visit(role, request, directory):
                 if request["scope"] == "product" and role in ("planner", "plan_evaluator"):
                     self.assertEqual(request.get("timeout_seconds"), 3600)
-                elif request["scope"] == "repository" and role == "planner":
-                    self.assertEqual(request.get("timeout_seconds"), 1800)
-                elif request["scope"] == "repository" and role == "plan_evaluator":
-                    self.assertNotIn("timeout_seconds", request)
+                elif request["scope"] == "repository":
+                    expected = {
+                        "planner": 1800, "plan_evaluator": 3600, "executor": 3600,
+                        "reviewer": 1800, "requirements": 3600, "test_writer": 1800, "polisher": 1800,
+                    }
+                    self.assertEqual(request.get("timeout_seconds"), expected[role])
                 out = scripted(role, request, directory)
                 if request["scope"] != "product":
                     return out
