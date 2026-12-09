@@ -203,7 +203,8 @@ class JiraHandoff:
         cited = comment_source_ids(analysis, key)
         actual_comments = [c for c in comments if c["author"]["accountId"] in selection["comment_authors"]
                            or c["id"] in cited]
-        sources, checksum = jira_snapshot.project(identity, epic, actual_comments, attachments, selection)
+        documents = jira_snapshot.documents(identity, epic, actual_comments, selection)
+        sources, checksum = jira_snapshot.projection(key, documents, attachments)
         base = index(expected["sources"], "snapshot source")
         current = index(sources, "snapshot source")
         require(expected["digest"] == jira_snapshot.json_digest(expected["sources"]),
@@ -213,7 +214,7 @@ class JiraHandoff:
             raise PublicationError("stale_analysis", "Changed Jira sources: " + ", ".join(changed))
         require(sources == expected["sources"] and checksum == expected["digest"],
                 "Jira snapshot aggregate digest does not match the current sources")
-        return kind, attachment_metadata, attachments
+        return kind, attachment_metadata, attachments, documents
 
     def read(self, key, previous=None):
         require(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", key),
@@ -238,7 +239,7 @@ class JiraHandoff:
             validate_analysis(analysis, sources)
             require(utc_order(analysis["analyzed_at"]) <= utc_order(record["published_at"]),
                     "Analysis timestamp is after publication")
-            kind, current_metadata, attachments = self.snapshot(key, record, analysis, sources, managed)
+            kind, current_metadata, attachments, documents = self.snapshot(key, record, analysis, sources, managed)
             require(all(current_metadata.get(aid) == metadata[aid] for aid in managed),
                     "Publication attachments changed during the Jira read", "publication_unverifiable")
             if replan:
@@ -248,7 +249,7 @@ class JiraHandoff:
             require(comments == self.comments(key), "Jira comments changed during the publication read",
                     "publication_unverifiable")
             return effective_issue(record, analysis, replan, kind, attachments, current_metadata,
-                                   analysis_bytes, replan_bytes)
+                                   analysis_bytes, replan_bytes, documents=documents)
         except PublicationError:
             raise
         except HTTPError as exc:
@@ -418,7 +419,7 @@ def validate_replan(record, analysis, replan):
         require(related <= compared <= available, "Rebinding coverage does not match the adopted scope")
 
 
-def effective_issue(record, analysis, replan, kind, attachments, metadata, analysis_bytes, replan_bytes):
+def effective_issue(record, analysis, replan, kind, attachments, metadata, analysis_bytes, replan_bytes, *, documents=None):
     key = analysis["story"]["key"]
     requirements, criteria, answers, findings, sources = [], {}, [], [], {}
     blockers, changes, coverage, question_coverage, dispositions = {}, {}, defaultdict(set), defaultdict(set), {}
@@ -426,6 +427,7 @@ def effective_issue(record, analysis, replan, kind, attachments, metadata, analy
                "analysis_bytes": base64.b64encode(analysis_bytes).decode(),
                "replan_bytes": base64.b64encode(replan_bytes).decode() if replan_bytes else None,
                "source_attachments": {}}
+    source_documents = {}
     original_blockers = index(analysis["blockers"], "blockers")
     active = [d for d in analysis["decisions"] if d["status"] == "active"]
     for change in (replan or {}).get("changes", []):
@@ -504,6 +506,8 @@ def effective_issue(record, analysis, replan, kind, attachments, metadata, analy
                     "filename": metadata[aid]["filename"], "sha256": jira_snapshot.sha256(artifact),
                     "bytes": base64.b64encode(artifact).decode(),
                 }
+            elif documents is not None:
+                source_documents[identity] = base64.b64encode(documents[ref]).decode()
         findings.append(dict(id=item, kind="behavior", criteria=[item], sources=ref_ids,
                              consequence=behavior, behavior=behavior, observation=observation))
         if not change:
@@ -514,4 +518,6 @@ def effective_issue(record, analysis, replan, kind, attachments, metadata, analy
                  findings=findings, requirement_sources=sources, purifier=package,
                  purifier_blockers=blockers, replan_dispositions=dispositions)
     issue["fingerprint"] = digest(issue)
+    # The publication already pins the digest of each derived document.
+    package["source_documents"] = source_documents
     return issue

@@ -28,6 +28,11 @@ account must have written the cited comments. The clarification applies
 within its `affected_requirements`, including API or data requirements
 when the declared authority is `designer`.
 
+The intake retains the verified Jira fields and comments cited by the
+effective requirements. The Product Planner and Product Plan Evaluator
+receive readable, revision-bound copies of those sources and their Jira
+references. The driver checks the source digest before staging each copy.
+
 The explicit skill installer registers the absolute driver path in the personal
 Claude configuration and copies the reviewed [skill source](../integrations/claude/SKILL.md).
 Use `--claude-config` for an isolated configuration. Use `--local-dev` instead

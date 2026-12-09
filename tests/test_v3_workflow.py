@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from devfactory import cli, delegation, joint
+from devfactory import cli, delegation, jira_snapshot, joint
 from devfactory.adapters import git
 from devfactory.contracts import digest
 from devfactory.fixture import ScriptedWorker, make_fixture
@@ -21,6 +21,19 @@ from test_purifier import MockJira
 class ProductWorker(ScriptedWorker):
     def run(self, role, request, checkout):
         result = super().run(role, request, checkout)
+        if request["scope"] == "product" and role in ("planner", "plan_evaluator"):
+            inspected = []
+            for identity, source in request.get("requirement_evidence", {}).items():
+                if source["kind"] != "jira":
+                    continue
+                path = source.get("path")
+                if not path:
+                    return {"verdict": "source_unavailable", "source": identity}
+                contents = json.loads((checkout / path).read_bytes())
+                if jira_snapshot.json_digest(contents) != source["sha256"]:
+                    return {"verdict": "source_unavailable", "source": identity}
+                inspected.append(identity)
+            result = {**result, "inspected_sources": inspected}
         if request["scope"] == "product" and role == "planner":
             claims = [{**row, "finding": row["id"], "criterion": row["criteria"][0]}
                       for row in request["issue"]["findings"]]

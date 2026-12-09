@@ -43,10 +43,14 @@ def numbers(value):
 
 
 def json_digest(value):
-    return sha256(rfc8785.dumps(normalize(value)))
+    return sha256(canonical_bytes(value))
 
 
-def project(story, epic, comments, attachments, selection):
+def canonical_bytes(value):
+    return rfc8785.dumps(normalize(value))
+
+
+def documents(story, epic, comments, selection):
     key, fields = story["key"], story["fields"]
     values = {
         f"{key}/identity": {"id": story["id"], "key": key},
@@ -58,7 +62,15 @@ def project(story, epic, comments, attachments, selection):
     values.update({f"{key}/comment/{item['id']}": {
         "id": item["id"], "author": item["author"]["accountId"], "body": item["body"],
     } for item in comments})
-    digests = {name: json_digest(value) for name, value in values.items()}
+    return {name: canonical_bytes(value) for name, value in values.items()}
+
+
+def projection(key, material, attachments):
+    digests = {name: sha256(contents) for name, contents in material.items()}
     digests.update({f"{key}/attachment/{name}": sha256(contents) for name, contents in attachments.items()})
     sources = [{"id": name, "digest": digests[name]} for name in sorted(digests, key=utf16)]
     return sources, json_digest(sources)
+
+
+def project(story, epic, comments, attachments, selection):
+    return projection(story["key"], documents(story, epic, comments, selection), attachments)
