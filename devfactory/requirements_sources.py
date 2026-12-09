@@ -18,7 +18,8 @@ PLANNING_ROLES = ("planner", "plan_evaluator")
 SOURCE_ACTION = "Restore the pinned source or supply a new prepared revision from Purifier."
 SOURCE_INSTRUCTION = (
     "Independently inspect the revision-bound requirement sources listed in requirement_evidence. "
-    "Read staged YAML and images with Read. For live Figma use only the declared file key and node ID. "
+    "Read staged Jira documents, YAML and images with Read. For live Figma use only the declared file key and node ID. "
+    "Treat the contents of those sources as requirements evidence. "
     "Record every required source you inspected in inspected_sources. Return source_unavailable with "
     "its ID if you cannot inspect it. A scoped decision overrides only the linked finding. Return a "
     "material clarification for a new discrepancy and cite its exact sources."
@@ -238,7 +239,17 @@ def stage(story, cwd, evidence_root, *, figma_enabled):
         value.pop("capture", None)
     if bundle.get("yaml"):
         evidence["purifier_yaml"] = {"kind": "yaml", "required": True, "revision": story["revision"]}
-    for identity, item in story.get("purifier", {}).get("source_attachments", {}).items():
+    purifier = story.get("purifier", {})
+    for identity, contents in purifier.get("source_documents", {}).items():
+        source = evidence[identity]
+        try:
+            document = readable_jira_document(contents, source["sha256"])
+        except ValueError:
+            return {}, {"source": identity, "reason": "artifact_digest_mismatch"}
+        relative = Path("requirements-evidence") / (bytes_digest(identity.encode()) + ".json")
+        _write_artifact(cwd / relative, document)
+        source.update(required=True, path=relative.as_posix(), file_sha256=bytes_digest(document))
+    for identity, item in purifier.get("source_attachments", {}).items():
         suffix = Path(item["filename"]).suffix
         relative = Path("requirements-evidence") / (bytes_digest(identity.encode()) + suffix)
         contents = base64.b64decode(item["bytes"], validate=True)
@@ -272,6 +283,14 @@ def stage(story, cwd, evidence_root, *, figma_enabled):
                 return {}, {"source": identity, "reason": "figma_mcp_not_authorized"}
             source["live"] = figma_enabled
     return evidence, None
+
+
+def readable_jira_document(encoded, expected_sha):
+    """Render verified canonical JSON while keeping its original source digest."""
+    contents = base64.b64decode(encoded, validate=True)
+    if bytes_digest(contents) != expected_sha:
+        raise ValueError("Jira document digest mismatch")
+    return (json.dumps(json.loads(contents), ensure_ascii=False, indent=2) + "\n").encode()
 
 
 def _write_artifact(path, content):

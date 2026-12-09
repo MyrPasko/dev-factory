@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+import tempfile
 import unittest
 
 import yaml
@@ -8,7 +9,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from devfactory import jira_snapshot
+from devfactory.contracts import digest
 from devfactory.purifier import JiraHandoff, PublicationError, effective_issue, validate_analysis, validate_replan
+from devfactory.requirements_sources import EvidenceAccess, stage, unavailable
 
 FIXTURES = Path(__file__).parent / "fixtures" / "purifier"
 HANDOFF = FIXTURES / "dev-factory-handoff"
@@ -104,6 +107,42 @@ class PurifierTest(unittest.TestCase):
                 if revision in (2, 3):
                     self.assertIn("permanent-delete", issue["criteria"]["ITEM-002"])
                     self.assertEqual(issue["replan_dispositions"]["ITEM-003"]["label"], "Outside the scope of this run")
+
+    def test_verified_jira_fields_and_comments_are_readable_planning_evidence(self):
+        issue = self.reader.read("DEMO-42")
+        documents = issue["purifier"]["source_documents"]
+        pinned = copy.deepcopy(issue)
+        pinned["purifier"].pop("source_documents")
+        self.assertEqual(pinned.pop("fingerprint"), digest(pinned))
+        refs = {source["reference"]: identity for identity, source in issue["requirement_sources"].items()}
+        field = refs["DEMO-42/field/customfield_10028"]
+        comment = refs["DEMO-42/comment/10101"]
+        expected = {row["id"]: row["digest"] for row in issue["purifier"]["analysis"]["source_snapshot"]["sources"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            role = root / "planner"
+            staged, problem = stage(issue, role, root / "cache", figma_enabled=False)
+            self.assertIsNone(problem)
+            self.assertEqual(set(staged), set(documents))
+            for identity in (field, comment):
+                source = staged[identity]
+                file = role / source["path"]
+                contents = file.read_bytes()
+                self.assertEqual(jira_snapshot.json_digest(json.loads(contents)), expected[source["reference"]])
+                self.assertEqual(jira_snapshot.sha256(contents), source["file_sha256"])
+                self.assertTrue(source["required"])
+
+            access = EvidenceAccess(staged, role)
+            self.assertIsNotNone(unavailable(staged, access.observed))
+            for identity, source in staged.items():
+                access.observe({"type": "tool_use", "id": identity, "name": "Read",
+                                "input": {"file_path": source["path"]}})
+                access.observe({"type": "tool_result", "tool_use_id": identity})
+            self.assertIsNone(unavailable(staged, access.observed))
+
+            documents[field] = base64.b64encode(b'{"changed":true}').decode()
+            _, problem = stage(issue, root / "evaluator", root / "cache", figma_enabled=False)
+            self.assertEqual(problem, {"source": field, "reason": "artifact_digest_mismatch"})
 
     def test_team_lead_and_designer_apply_scoped_product_supersession(self):
         baseline = self.reader.read("DEMO-42")
