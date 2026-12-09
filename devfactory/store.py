@@ -166,6 +166,9 @@ class Store:
         row = self.db.execute("SELECT body FROM effects WHERE kind=? AND id=?", (kind, identity)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def save_purifier_package(self, run, issue):
+        self.effect("purifier_package", run + "/" + issue["revision"], issue["purifier"])
+
     def preparation(self, run):
         return self.get_effect("preparation", run) if self._has_table("effects") else None
 
@@ -180,16 +183,21 @@ class Store:
             preparation["failure"]["process_exit"] = process_exit
         self.save_preparation(preparation)
 
-    def promote_preparation(self, preparation, state):
+    @contextmanager
+    def transaction(self):
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            self.save_preparation(preparation)
-            self.save(state)
+            yield
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
         else:
             self.db.execute("COMMIT")
+
+    def promote_preparation(self, preparation, state):
+        with self.transaction():
+            self.save_preparation(preparation)
+            self.save(state)
 
     def event(self, state, step, outcome, evidence=""):
         self.db.execute(
@@ -273,7 +281,8 @@ class Store:
         if terminal:
             next_action, exit_code = "inspect_evidence", 0
         elif status == "paused":
-            next_action, exit_code = ("supply_prepared" if state.get("blocked") else "resume"), 2
+            next_action, exit_code = ("supply_prepared" if state.get("blocked") and
+                                      not state.get("issue", {}).get("purifier") else "resume"), 2
         elif status in ("interrupted", "preparation_failed"):
             recovery = {"legacy_preparation_incomplete": "start", "reftable_unreadable": "use_compatible_git",
                         "snapshot_integrity_failed": "restore_snapshot",
@@ -312,6 +321,9 @@ class Store:
                 if verification := state.get("verification"):
                     entry.update(verification_revision=verification["revision"],
                                  deferred_scenarios=sorted(verification["deferred"]))
+                for field in ("replan_report", "publication_history"):
+                    if field in state:
+                        entry[field] = state[field]
                 attempts.append(entry)
             events = self._events(roots)
             preparations = {root: summary for root in roots

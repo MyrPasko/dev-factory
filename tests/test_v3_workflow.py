@@ -1,0 +1,231 @@
+import concurrent.futures
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from devfactory import cli, delegation
+from devfactory.adapters import git
+from devfactory.contracts import digest
+from devfactory.fixture import ScriptedWorker, make_fixture
+from devfactory.store import Store
+from test_purifier import MockJira
+
+
+class ProductWorker(ScriptedWorker):
+    def run(self, role, request, checkout):
+        result = super().run(role, request, checkout)
+        if request["scope"] == "product" and role == "planner":
+            claims = [{**row, "finding": row["id"], "criterion": row["criteria"][0]}
+                      for row in request["issue"]["findings"]]
+            result["requirement_claims"] = [{key: row[key] for key in
+                                              ("finding", "criterion", "behavior", "observation", "sources")}
+                                             for row in claims]
+            result["candidate_checks"] = {}
+            for assignment in result["assignments"]:
+                assignment["inputs"] = {"artifacts": {}, "verification": []}
+            for clause, claim in zip(result["clauses"], claims):
+                criterion, observation = claim["criterion"], claim["observation"]
+                clause.update(observations=[observation], proof_types={observation: ["scenario"]})
+                result["candidate_checks"][criterion] = dict(criterion=criterion, observation=observation,
+                    repo="api-tests", runner="python", test=f"scenarios/{criterion}.py",
+                    fixtures=[f"scenarios/{criterion}.json"])
+        if role == "executor" and request["assignments"][0]["repo"] == "api":
+            result["edits"] = [dict(path="service.py", content="""def response():
+    return {"items": ["one"]}
+
+
+def remove_participant(cycle, participant):
+    cycle.pop(participant)
+
+
+def summarize(cycle):
+    return {"participants": list(cycle), "scores": list(cycle.values()), "count": len(cycle)}
+""")]
+        if role == "test_writer" and request["assignments"][0]["repo"] == "api-tests":
+            for check in request["contract"]["candidate_checks"].values():
+                test = """import json, os, runpy
+from pathlib import Path
+trees = json.loads(os.environ["DEV_FACTORY_TREES"])
+fixtures = json.loads(os.environ["DEV_FACTORY_CHECK_FIXTURES"])
+data = json.loads(Path(fixtures[0]).read_text())
+api = runpy.run_path(f"{trees['api']}/service.py")
+api["remove_participant"](data["cycle"], "pat")
+"""
+                assertions = {
+                    "ITEM-001": 'assert list(data["cycle"]) == ["sam"]',
+                    "ITEM-002": 'assert api["summarize"](data["cycle"]) == data["expected"]',
+                }
+                test += assertions[check["criterion"]] + "\n"
+                fixture = {"cycle": {"pat": 10, "sam": 20},
+                           "expected": {"participants": ["sam"], "scores": [20], "count": 1}}
+                result["edits"] += [dict(path=check["test"], content=test),
+                                    dict(path=check["fixtures"][0], content=json.dumps(fixture))]
+        return result
+
+
+class V3Test(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.fixture = self.root / "profile"
+        make_fixture(self.fixture)
+        path = self.fixture / "profile.json"
+        config = json.loads(path.read_text())
+        self.notice = self.root / "received.json"
+        config["jira_handoff"] = {"trusted_publishers": ["acct-dev-dan"], "criteria_field": "customfield_10028"}
+        config["pause_notification"] = {"argv": [sys.executable, "-c",
+            "import sys; from pathlib import Path; Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
+            str(self.notice)]}
+        config["delivery"] = {"kind": "review"}
+        config["candidate_runners"] = {"python": {"argv": [sys.executable, "-B", "{test}"],
+                                               "repos": ["api-tests"], "paths": ["scenarios"], "create": True}}
+        config["integration"]["evidence"]["scenarios"] = []
+        config["integration"]["argv"] = [sys.executable, "-c", """import json, os
+from pathlib import Path
+inputs = json.loads(Path(os.environ["DEV_FACTORY_INPUT"]).read_text())
+Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
+    "environment": "synthetic-python", "revisions": inputs["revisions"],
+    "contract": inputs["contract"], "scenarios": [],
+}))
+"""]
+        path.write_text(json.dumps(config))
+        scripts = json.loads((self.fixture / "scripts.json").read_text())
+        self.controller = cli.build(self.fixture, worker=ProductWorker(scripts))
+        self.mock = MockJira()
+        self.addCleanup(self.controller.store.close_thread)
+
+    def invoke(self, *args):
+        with patch.object(sys, "argv", ["dev-factory", str(self.fixture), *args]), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(self.mock)
+        return code, json.loads(out.getvalue())
+
+    def test_jira_ignores_local_package_and_paused_resume_reuses_id(self):
+        local = self.fixture / "prepared" / "DEMO-42.json"
+        local.parent.mkdir(exist_ok=True)
+        local.write_text('{"revision": "old-local-invalid"}')
+        code, result = self.invoke("start", "DEMO-42", "--product", "--operation", "test-request-1")
+        self.assertEqual((code, result["status"], result["prepared_revision"]), (2, "paused", "1"))
+        run = result["id"]
+        self.assertEqual(result["progress"]["next_action"], "resume")
+        self.assertNotIn("initial_git", result)
+        self.assertEqual(json.loads(self.notice.read_text())["blocker"], "B-PRE-001")
+        self.assertFalse(Store(self.fixture / "state", read_only=True).active(run))
+        self.assertEqual(self.invoke("resume", run)[1]["status"], "paused")
+        self.mock.use("revision-2")
+        # A stale Jira publication cannot use the old local file as a fallback.
+        self.mock.story["fields"]["summary"] = "Source drift"
+        self.assertEqual(self.invoke("resume", run)[1]["reason"], "stale_analysis")
+        self.assertEqual(cli.build(self.fixture).status(run)["prepared_revision"], "1")
+        self.mock = MockJira("revision-2")
+        with patch.object(cli, "spawn") as spawn:
+            resumed = self.invoke("resume", run)[1]
+            spawn.assert_called_once()
+        self.assertEqual((resumed["id"], resumed["prepared_revision"]), (run, "2"))
+        self.assertNotIn("initial_git", resumed)
+        adopted = cli.build(self.fixture).status(run)
+        self.assertEqual(len(adopted["publication_history"]), 1)
+        self.assertEqual(adopted["publication_history"][0]["resolved_blockers"], ["B-PRE-001"])
+
+    def test_approved_new_test_and_fixture_execute_through_joint_gate(self):
+        self.mock.use("revision-2")
+        calls = dict(product=True, id="review-v3", operation=None, prepared=None,
+                     directory=self.fixture, issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
+        from argparse import Namespace
+        outcome = cli.v3_start(self.controller, Namespace(**calls), time.time_ns(), self.mock)
+        self.assertEqual(outcome["status"], "done", outcome.get("detail") or outcome.get("feedback"))
+        check = outcome["checked"]
+        receipt = check["evidence"]["scenarios"]["ITEM-002"]
+        candidate = outcome["local_delivery"]["candidates"]["api-tests"]
+        self.assertEqual(receipt["revisions"]["api-tests"], candidate["sha"])
+        self.assertEqual(receipt["files"].keys(), {"scenarios/ITEM-002.py", "scenarios/ITEM-002.json"})
+        self.assertEqual(git(candidate["git_dir"], "ls-tree", candidate["base"], "--", "scenarios"), "")
+        self.assertEqual(outcome["replan_report"][0]["label"], "Replaced by replan")
+        self.assertEqual(outcome["replan_report"][1]["label"], "Outside the scope of this run")
+
+    def test_concurrent_launch_reuses_one_dispatch_and_deliberate_launch_is_distinct(self):
+        from argparse import Namespace
+        self.mock.use("revision-2")
+        binder = threading.Barrier(2)
+        def launch(operation, concurrent=False):
+            driver = cli.build(self.fixture)
+            args = Namespace(product=True, id=None, operation=operation, prepared=None, directory=self.fixture,
+                             issue="DEMO-42", repo=None, foreground=False, reuse_from=None)
+            if concurrent:
+                binder.wait(timeout=5)
+            try:
+                return cli.v3_start(driver, args, time.time_ns(), self.mock)
+            finally:
+                driver.store.close_thread()
+        # Retain the inherited lock until both duplicate callers have acknowledged.
+        import os
+        descriptors = []
+        with patch.object(cli, "spawn", side_effect=lambda directory, run, lock: descriptors.append(os.dup(lock.fileno()))):
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    jobs = [pool.submit(launch, "same-operation", True) for _ in range(2)]
+                    ids = [job.result(timeout=10)["id"] for job in jobs]
+                self.assertEqual(len(set(ids)), 1)
+                self.assertEqual(launch("same-operation")["id"], ids[0])
+                self.assertNotEqual(launch("new-operation")["id"], ids[0])
+                self.assertEqual(len(descriptors), 2)
+            finally:
+                for descriptor in descriptors:
+                    os.close(descriptor)
+
+    def test_scheduler_drains_active_worker_after_human_block_and_stops_dispatch(self):
+        driver = self.controller
+        driver.profile["parallelism"] = 2
+        seen = []
+        active = threading.Barrier(2)
+        def child(name):
+            return {"id": name, "status": "running", "assignments": [{"repo": name, "inputs": {
+                "artifacts": {}, "verification": []}}]}
+        state = {"id": "test", "issue": {"fingerprint": digest("issue")}}
+        signal = state["id"] + "/" + state["issue"]["fingerprint"]
+        def run(row):
+            seen.append(row["id"])
+            active.wait(timeout=5)
+            if row["id"] == "first":
+                row["blocked"] = {"id": "worker-question"}
+                driver.store.effect("blocked_product", signal, row["blocked"])
+                row["status"] = "paused"
+            else:
+                deadline = time.monotonic() + 5
+                while not driver.store.get_effect("blocked_product", signal) and time.monotonic() < deadline:
+                    time.sleep(.01)
+                row["status"] = "ready"
+            return row
+        with patch.object(driver, "_resume", side_effect=run):
+            status, details = delegation.scheduled_wave(driver, state, {
+                n: child(n) for n in ("first", "active", "waiting")})
+        self.assertEqual(status, "worker_clarification")
+        self.assertEqual(details["waiting"], ["waiting"])
+        self.assertCountEqual(seen, ["first", "active"])
+
+    def test_technical_blocker_leaves_transitive_dependents_and_allows_independent_work(self):
+        driver = self.controller
+        driver.profile["parallelism"] = 1
+        requirements = {"first": [], "direct": ["first"], "transitive": ["direct"], "independent": []}
+        rows = {name: {"id": name, "status": "running", "assignments": [
+            {"repo": name, "requires": requires, "inputs": {"artifacts": {}, "verification": []}}]}
+                for name, requires in requirements.items()}
+        state = {"id": "test", "issue": {"fingerprint": digest("issue")}}
+        seen = []
+        def run(row):
+            name = row["id"]
+            seen.append(name)
+            return {**row, "status": "paused", "reason": "gate_environment"} if name == "first" else {
+                **row, "status": "ready"}
+        with patch.object(driver, "_resume", side_effect=run):
+            status, details = delegation.scheduled_wave(driver, state, rows)
+        self.assertEqual(status, "gate_environment")
+        self.assertEqual(details["waiting"], ["direct", "transitive"])
+        self.assertEqual(seen, ["first", "independent"])

@@ -38,7 +38,7 @@ def local_environment(parent):
 
 def worker_environment(parent):
     env = local_environment(parent)
-    for key in _PARENT_SESSION:
+    for key in _PARENT_SESSION | {"DEV_FACTORY_JIRA_AUTHORIZATION"}:
         env.pop(key, None)
     return env
 

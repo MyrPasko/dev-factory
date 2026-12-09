@@ -1,0 +1,8 @@
+{
+  "expected_purifier_result": "refused before publishing",
+  "expected_dev_factory_outcome": "invalid_package",
+  "note": "The 10:03 adoption is carried to the revision-3 analysis without Purifier’s rebinding confirmation.",
+  "errors": [
+    "bound to 5ca100acbd5514e50396acd70bddf757f27ecd2b274480dd7ed7484e7592f6ec but adopted against 61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f; a carried-over adoption needs Purifier's rebinding confirmation, otherwise withdraw it (P-3)"
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "self": "https://jira.example.test/rest/api/3/issue/100042/comment/20001",
+  "id": "20001",
+  "author": {
+    "accountId": "acct-dev-dan",
+    "displayName": "Dan Developer (synthetic)"
+  },
+  "updateAuthor": {
+    "accountId": "acct-dev-dan",
+    "displayName": "Dan Developer (synthetic)"
+  },
+  "body": {
+    "type": "doc",
+    "version": 1,
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Purifier publication — revision 1 of DEMO-42: purifier-analysis-DEMO-42.yaml, Run Scope Replan RSR-DEMO-42-removal-without-soft-delete. Machine-readable record for Dev Factory:"
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "json"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "{\n  \"format\": \"purifier-publication/1\",\n  \"story\": {\n    \"key\": \"DEMO-42\",\n    \"id\": \"100042\"\n  },\n  \"revision\": 1,\n  \"published_at\": \"2026-12-08T10:00:00.000Z\",\n  \"analysis\": {\n    \"format\": \"purifier-full-analysis/1\",\n    \"attachment_id\": \"30001\",\n    \"filename\": \"purifier-analysis-DEMO-42.yaml\",\n    \"size\": 4954,\n    \"sha256\": \"61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f\"\n  },\n  \"replan\": {\n    \"format\": \"run-scope-replan/2\",\n    \"id\": \"RSR-DEMO-42-removal-without-soft-delete\",\n    \"attachment_id\": \"30002\",\n    \"filename\": \"run-scope-replan-DEMO-42.yaml\",\n    \"size\": 1071,\n    \"sha256\": \"7ffcc18f81cb8069d1188f4b9f261c5ab5fd1214e098959c6f3f172cd57ae246\"\n  }\n}"
+          }
+        ]
+      }
+    ]
+  },
+  "created": "2026-12-08T10:03:00.000+0000",
+  "updated": "2026-12-08T10:03:00.000+0000"
+}

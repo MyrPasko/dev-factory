@@ -1,0 +1,182 @@
+{
+  "input": {
+    "story": {
+      "id": "10002",
+      "key": "AC-2",
+      "fields": {
+        "summary": "Export results",
+        "customfield_10054": [
+          {
+            "id": "10101",
+            "value": "ff_export_v2"
+          },
+          {
+            "id": "10099",
+            "value": "ff_export"
+          }
+        ],
+        "parent": {
+          "key": "AC-90",
+          "fields": {
+            "status": {
+              "name": "In Progress"
+            }
+          }
+        }
+      }
+    },
+    "epic": {
+      "key": "AC-90",
+      "fields": {
+        "summary": "Reporting",
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Epic scope."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "comments": [
+      {
+        "id": "9990",
+        "authorAccountId": "po-account-1",
+        "body": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Confirmed: CSV only."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "10010",
+        "authorAccountId": "po-account-1",
+        "body": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Answer to Q-2: keep the header row."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Second paragraph."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "attachments": [
+      {
+        "id": "20001",
+        "bytes_base64": "c3ludGhldGljIHNwZWMgdjEK"
+      }
+    ],
+    "selection": {
+      "fields": [
+        "summary",
+        "customfield_10054"
+      ],
+      "epic_fields": [
+        "summary",
+        "description"
+      ],
+      "comment_authors": [
+        "po-account-1",
+        "po-account-2"
+      ],
+      "attachment_ids": [
+        "20001"
+      ]
+    }
+  },
+  "expected": {
+    "scheme": "jira-source-snapshot/1",
+    "story": "AC-2",
+    "selection": {
+      "fields": [
+        "customfield_10054",
+        "summary"
+      ],
+      "epic_fields": [
+        "description",
+        "summary"
+      ],
+      "comment_authors": [
+        "po-account-1",
+        "po-account-2"
+      ],
+      "attachment_ids": [
+        "20001"
+      ]
+    },
+    "sources": [
+      {
+        "id": "AC-2/attachment/20001",
+        "digest": "381b1d2504e9da5df04c8cc836b69a35c42f713b03c784c8c307659f8b9fe731"
+      },
+      {
+        "id": "AC-2/comment/10010",
+        "digest": "58c2a4e085399dca6ebccd1cf0a359b52261a26b6efd337655567c72fce2ef0b"
+      },
+      {
+        "id": "AC-2/comment/9990",
+        "digest": "10daffd4e0e772e17e48271d5b3bb320d851a9391006cc86610081bebfbaeeb3"
+      },
+      {
+        "id": "AC-2/epic",
+        "digest": "f5ba30b95383e0aada5f2b264776b846d30352dc4996d3cdf921e70966998a9b"
+      },
+      {
+        "id": "AC-2/field/customfield_10054",
+        "digest": "6ab3b805c436842178d11d59cbb7ad849d155cf240ae3a6b6c16bbaa33579c5c"
+      },
+      {
+        "id": "AC-2/field/summary",
+        "digest": "835efd6ba6118eee4f7e77d1dd901f461c03550e90c978f9cd928e473cba196a"
+      },
+      {
+        "id": "AC-2/identity",
+        "digest": "b1915b99e07a88832493a33a6a99f3b724e98e1f4dac0e4d9e73e2bfc03705ab"
+      },
+      {
+        "id": "AC-90/field/description",
+        "digest": "b274f85086a6701d50da4e3183ed9ac1bdfc7ffdf358ff4a5287c544b6043a5f"
+      },
+      {
+        "id": "AC-90/field/summary",
+        "digest": "84d136751a17f33e883244fd086ddc0e07edb9d66e3286ae7bd8e9f1bc9d1201"
+      }
+    ],
+    "digest": "66a40b0d76fe6e81fc9b7100d472505f7d7c54b75a1283c57a9cae136f319000"
+  }
+}

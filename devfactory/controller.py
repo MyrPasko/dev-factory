@@ -20,7 +20,7 @@ from .services import GitHubDelivery
 from .preflight import check as check_environment
 from .prepared import PreparedStory, ROLE_INSTRUCTION, authorized_assignments, material_questions
 from .edits import InvalidBatch
-from . import planning, delegation, repository_gate, joint, acceptance, release, verification
+from . import planning, delegation, repository_gate, joint, acceptance, release, verification, candidate_checks
 from .roles import RoleConfigs, RoleConfigError, packaged_models
 from . import requirements_sources as evidence
 
@@ -113,7 +113,14 @@ class Controller:
         )
 
     def _initial(self, run, kind, issue, assignments, *, parent=None, handoff=None, continued_from=None):
-        assignments = [Assignment.model_validate(a).model_dump(exclude_defaults=True) for a in assignments]
+        empty_blocked_scope = issue.get("purifier_blockers") and not issue["criteria"]
+        assignments = [
+            Assignment.model_validate(a if not empty_blocked_scope else {**a, "criteria": ["pending"]})
+            .model_dump(exclude_defaults=True) for a in assignments
+        ]
+        if empty_blocked_scope:
+            for assignment in assignments:
+                assignment["criteria"] = []
         names = [a["repo"] for a in assignments]
         if (
             not names
@@ -268,7 +275,7 @@ class Controller:
         members = self._legacy_snapshots(state, launch)
         acknowledged = time.time_ns()
         state.update(status="preparing", next="snapshot", reason=None)
-        if state.get("prepared_revision") and material_questions(state["issue"]):
+        if state.get("prepared_revision") and (material_questions(state["issue"]) or state["issue"].get("purifier_blockers")):
             self._intake(state, state["issue"])
         preparation = dict(schema=1, state=state, binding=self._start_binding(state),
                            requested_ns=requested_ns or acknowledged, acknowledged_ns=acknowledged,
@@ -279,14 +286,20 @@ class Controller:
             value = launch.get(name)
             if isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value):
                 preparation["launch_" + name] = value
-        self.store.save_preparation(preparation)
+        with self.store.transaction():
+            self.store.save_preparation(preparation)
+            if state["issue"].get("purifier"):
+                self.store.save_purifier_package(state["id"], state["issue"])
         return state
 
-    def start_input(self, run, key, assignments, *, product, prepared=None, reuse_from=None):
+    def start_input(self, run, key, assignments, *, product, prepared=None, reuse_from=None, verified_issue=None):
         TypeAdapter(Identifier).validate_python(run)
         if reuse_from == run:
             raise ValueError("reuse requires a previous attempt")
-        issue = PreparedStory.model_validate(prepared).snapshot(key) if prepared is not None else self.jira.read(key)
+        if "jira_handoff" in self.profile and verified_issue is None:
+            raise ValueError("use the Jira-backed start command with this profile")
+        issue = verified_issue or (PreparedStory.model_validate(prepared).snapshot(key)
+                                   if prepared is not None else self.jira.read(key))
         state = self._initial(run, "product" if product else "repository", issue, assignments)
         if reuse_from:
             state["reuse_from"] = reuse_from
@@ -400,13 +413,17 @@ class Controller:
             s["questions"].append(question)
 
     def _intake(self, s, issue):
+        if blockers := issue.get("purifier_blockers"):
+            s["blocked"] = {"id": next(iter(blockers)), "revision": issue["revision"], "purifier": blockers}
+            pause(s, "purifier_decision", "planner", blockers)
+            return False
         for question in issue["questions"]:
             self._question(s, question)
         material = material_questions(issue)
         if material:
             pause(s, "requirements_conflict", "planner", material)
             return False
-        if s["kind"] == "repository" and not s["parent"] and issue.get("requirement_sources"):
+        if s["kind"] == "repository" and not s["parent"] and issue.get("requirement_sources") and not issue.get("purifier"):
             pause(s, "scope_decision", "planner", "Product planning must verify the prepared sources.")
             return False
         return True
@@ -477,6 +494,8 @@ class Controller:
         return ready
 
     def resume(self, run):
+        if "jira_handoff" in self.profile:
+            raise ValueError("use the Jira-backed resume command with this profile")
         with self.store.exclusive(run):
             s = self.status(run)
             if s["parent"]:
@@ -639,6 +658,14 @@ class Controller:
                 self._apply(s)
             elif node == "unit":
                 check = self._check_repo(s)
+                if check["passed"] and s["issue"].get("purifier") and not s["parent"]:
+                    repo = s["repo"]
+                    with self._repo(s).checkout(s["sha"]) as tree:
+                        candidate = candidate_checks.run(self, s, s["plan"]["candidate_checks"],
+                                                         {repo: tree}, {repo: s["sha"]})
+                    check["candidate_checks"] = candidate
+                    if any(not receipt["passed"] for receipt in candidate.values()):
+                        check.update(passed=False, outcome="environment")
                 s["checked"] = check
                 s.setdefault("gate_history", []).append(check)
                 if not check["passed"]:
@@ -696,7 +723,14 @@ class Controller:
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
         if s.get("prepared_revision"):
-            configured["instruction"] += "\n\n" + ROLE_INSTRUCTION
+            if s["issue"].get("purifier"):
+                configured["instruction"] += (
+                    "\n\nUse the effective requirement criteria and findings as the approved behavior. "
+                    "Historical PO decisions and compromises overridden by the adopted replan remain audit evidence. "
+                    "Apply only decisions marked effective. Prove each effective observation on the candidate."
+                )
+            else:
+                configured["instruction"] += "\n\n" + ROLE_INSTRUCTION
             checks = self.profile.get("integration", {}).get("evidence", {})
             configured["verification"] = {k: checks[k] for k in ("scenarios", "optional_scenarios", "instructions")
                                           if k in checks}
@@ -705,6 +739,15 @@ class Controller:
                 configured["verification"]["scenarios"] = [name for name in checks.get("scenarios", [])
                                                              if governed.get(name, {}).get("disposition") != "deferred"]
                 configured["verification"]["contract"] = s["issue"]["verification"]
+            if s["issue"].get("purifier"):
+                configured["verification"]["candidate_runners"] = {
+                    name: {key: runner[key] for key in ("repos", "paths", "create") if key in runner}
+                    for name, runner in self.profile.get("candidate_runners", {}).items()}
+                configured["instruction"] += (
+                    "\nDeclare complete assignment inputs, including empty artifact/verification dependencies where independent. "
+                    "Plan named evidence for each observation and use authorized candidate_runners for scenario proof. "
+                    "Implement any approved test and fixtures that are absent, within the runner's authorized paths."
+                )
             clauses = (s.get("contract") or s.get("plan") or {}).get("clauses", [])
             if checks.get("observation_marker_prefix") and clauses:
                 configured["verification"]["observation_markers"] = joint.observation_markers(
@@ -714,7 +757,7 @@ class Controller:
             role=role,
             **configured,
             scope=s["kind"],
-            issue={k: v for k, v in s["issue"].items() if k != "local_bundle"},
+            issue={k: v for k, v in s["issue"].items() if k not in ("local_bundle", "purifier")},
             assignments=s["assignments"],
             candidate=s.get("sha"),
             plan=s.get("plan"),
@@ -755,6 +798,10 @@ class Controller:
             return
         schema = PRODUCT_PLAN if role == "planner" and s["kind"] == "product" else RESPONSES[role]
         shared = s["kind"] == "product" and s.get("prepared_revision")
+        if (role == "planner" and s["issue"].get("purifier")
+                and (failures := candidate_checks.capability_errors(self.profile))):
+            pause(s, "verification_feasibility", role, {"failures": failures})
+            return
         if shared and role == "planner" and not self._verify_feasibility(s):
             return
         if shared and role in ("planner", "plan_evaluator"):
@@ -838,6 +885,8 @@ class Controller:
                     if role == "plan_evaluator":
                         request["plan_diagnostics"] = planning.contract_errors(
                             s["plan"], s["issue"], sources, cwd, s.get("contract"))
+                        request["plan_diagnostics"] += candidate_checks.plan_errors(
+                            self, s, s["plan"], tree=lambda repo: (cwd / repo, sources[repo]["sha"]))
             for attempt in range(3):
                 try:
                     with self._operation(s, "worker", role, "schema_retry" if attempt else s["next"]) as call:
@@ -857,6 +906,12 @@ class Controller:
                                     out = {"verdict": "source_unavailable", "source": missing}
                             if out["verdict"] == "source_unavailable" and out["source"] not in staged_evidence:
                                 raise ReportError("Report a source ID from requirement_evidence.")
+                        if (s["kind"] == "repository" and not s["parent"] and role == "planner"
+                                and out["verdict"] == "propose"):
+                            errors = candidate_checks.plan_errors(
+                                self, s, out, tree=lambda repo: (self._repo(s).path, s["base"]))
+                            if errors:
+                                raise ReportError(" ".join(errors))
                         if product_review:
                             acceptance.validate(self, s, out, cwd, sources)
                         if role == "requirements" and "evidence" in out and isinstance(out["evidence"], dict):
@@ -1250,7 +1305,7 @@ class Controller:
                     sha = s.get("release_dependencies", {}).get(name, member["sha"])
                     tree = stack.enter_context(GitRepo(path, path).checkout(sha))
                     trees[name], revisions[name] = str(tree), git(tree, "rev-parse", "HEAD")
-                if not cfg.get("evidence", {}).get("scenarios"):
+                if not cfg.get("evidence", {}).get("scenarios") and not s["issue"].get("purifier"):
                     pause(s, "integration_evidence", "integrate", "Configure named integration scenarios.")
                     return
                 check = joint.run(self, s, trees, revisions, children, cfg)
@@ -1334,6 +1389,8 @@ class Controller:
                 or ref(repo.path, c["branch"]) != c["sha"]
             ):
                 raise ValueError("missing exact-head evidence")
+        if s["issue"].get("replan_dispositions"):
+            s["replan_report"] = acceptance.replan_report(s)
         if isinstance(self.delivery, GitHubDelivery):
             release.prepare(self, s, members)
             return

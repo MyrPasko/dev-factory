@@ -1,0 +1,5 @@
+{
+  "expected_purifier_result": "refused before publishing",
+  "expected_dev_factory_outcome": "invalid_package",
+  "reason": "adoption.adopted_at 2026-12-08T23:00:00.000Z is after published_at 2026-12-08T10:04:00.000Z (D-002). The analysis is revision-2/purifier-analysis-DEMO-42.yaml."
+}

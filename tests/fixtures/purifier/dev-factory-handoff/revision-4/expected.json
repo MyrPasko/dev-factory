@@ -1,0 +1,24 @@
+{
+  "revision": 4,
+  "analysis_sha256": "81082a387f7e3c6227cd4d39c73d7b719ce6caa55c4ba4587a6ea7d2f714c08b",
+  "analyzed_at": "2026-12-08T10:13:00.000Z",
+  "published_at": "2026-12-08T10:15:00.000Z",
+  "replan": "none",
+  "withdrawn_replan": {
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "revision": 3,
+    "reason": "DEMO-40 is available: PRE-001 changed and B-PRE-001 no longer exists, so the adopted replan no longer applies.",
+    "changed_sources": [],
+    "changed_ids": [
+      "B-PRE-001",
+      "PRE-001"
+    ]
+  },
+  "source_snapshot_digest": "7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614",
+  "publication_comment_id": "20001",
+  "open_blockers": [],
+  "blocker_coverage": [],
+  "still_blocking": [],
+  "expected_dev_factory_outcome": "eligible_to_resume_after_operator_resume",
+  "reason": "No open blocker. The replan of revision 3 is withdrawn (P-3); the requirements apply as written, including CLAR-001."
+}

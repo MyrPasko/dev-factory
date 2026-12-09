@@ -2,6 +2,7 @@
 """Dispatch Local Dev commands to the release pinned by the attempt."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -36,18 +37,32 @@ def reject(root, command, issue, run, reason, message):
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
-        print("driver {session,doctor} ISSUE [RUN]\ndriver {reopen,start,resume,wait,status,attach,evidence} ISSUE RUN")
+        print("driver {session,doctor} ISSUE [RUN]\ndriver start ISSUE [RUN] [--operation ID] (v3)\n"
+              "driver {reopen,resume,wait,status,attach,evidence} ISSUE RUN")
         return 0
     os.umask(0o077)
     root = Path(__file__).resolve().parent
     command = args[0] if args[0] in COMMANDS else None
     issue = args[1] if len(args) > 1 and IDENTIFIER.fullmatch(args[1]) else None
-    optional_run = command in ("doctor", "session")
+    v3 = root.name == "v3"
+    optional_run = command in ("doctor", "session") or v3 and command == "start"
     run_argument = args[2] if len(args) > 2 and (not optional_run or not args[2].startswith("-")) else None
     run = run_argument if run_argument and IDENTIFIER.fullmatch(run_argument) else None
     if not command or not issue or (not optional_run or run_argument is not None) and not run:
         reject(root, command, issue, run, "invalid_invocation",
                "expected a valid command, installed issue, and an attempt ID when required")
+    if v3 and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", issue):
+        reject(root, command, issue, run, "invalid_issue_key", "expected a Jira issue key")
+    if v3 and command == "start" and run is None:
+        operation = None
+        if "--operation" in args[2:]:
+            index = args.index("--operation")
+            operation = args[index + 1] if index + 1 < len(args) else None
+            if not operation or not IDENTIFIER.fullmatch(operation):
+                reject(root, command, issue, run, "invalid_operation", "expected a launch operation ID")
+        run = ("launch-" + hashlib.sha256(f"{issue}/{operation}".encode()).hexdigest()[:40]
+               if operation else uuid.uuid4().hex)
+        args.insert(2, run)
     pin = root / "deployments" / (issue + ".json")
     if run:
         launch = root / "attempts" / issue / run / "launch.json"

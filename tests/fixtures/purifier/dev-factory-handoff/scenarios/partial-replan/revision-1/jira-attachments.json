@@ -1,0 +1,28 @@
+[
+  {
+    "self": "https://jira.example.test/rest/api/3/attachment/30001",
+    "id": "30001",
+    "filename": "purifier-analysis-DEMO-42.yaml",
+    "author": {
+      "accountId": "acct-dev-dan",
+      "displayName": "Dan Developer (synthetic)"
+    },
+    "created": "2026-12-08T10:01:00.000+0000",
+    "size": 4954,
+    "mimeType": "application/x-yaml",
+    "content": "https://jira.example.test/rest/api/3/attachment/content/30001"
+  },
+  {
+    "self": "https://jira.example.test/rest/api/3/attachment/30002",
+    "id": "30002",
+    "filename": "run-scope-replan-DEMO-42.yaml",
+    "author": {
+      "accountId": "acct-dev-dan",
+      "displayName": "Dan Developer (synthetic)"
+    },
+    "created": "2026-12-08T10:02:00.000+0000",
+    "size": 1071,
+    "mimeType": "application/x-yaml",
+    "content": "https://jira.example.test/rest/api/3/attachment/content/30002"
+  }
+]

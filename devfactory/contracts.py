@@ -36,17 +36,33 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class AssignmentInputs(Model):
+    artifacts: dict[Identifier, list[Text]]
+    verification: list[Identifier]
+
+
 class Assignment(Model):
     repo: Identifier
     criteria: Annotated[list[Identifier], Field(min_length=1)]
     task: Text
     requires: list[Identifier] = []
+    inputs: AssignmentInputs | None = None
+
+
+class CandidateCheck(Model):
+    criterion: Identifier
+    observation: Text
+    repo: Identifier
+    runner: Identifier
+    test: Text
+    fixtures: list[Text] = []
 
 
 class Plan(Model):
     verdict: Literal["propose"]
     steps: Annotated[list[Text], Field(min_length=1)]
     refactor_criteria: list[Identifier] = []
+    candidate_checks: dict[Identifier, CandidateCheck] = {}
     evidence: Annotated[list[Text], Field(min_length=1)]
 
 

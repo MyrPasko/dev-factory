@@ -1,0 +1,12 @@
+{
+  "expected_purifier_result": [
+    "stale_sources",
+    "changed DEMO-42/comment/10101"
+  ],
+  "expected_dev_factory_outcome": "stale_analysis",
+  "changed_sources": [
+    "DEMO-42/comment/10101"
+  ],
+  "added_sources": [],
+  "removed_sources": []
+}

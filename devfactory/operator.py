@@ -23,6 +23,7 @@ from .prepared import PreparedStory, load_prepared, material_questions, prepared
 from .profile import read_profile
 from .requirements_sources import declared_assets, source_problems
 from .roles import RoleConfigs
+from .purifier import PublicationError
 
 
 def identifier(value):
@@ -59,6 +60,10 @@ def bound_profile(root, deployment, issue, directory=None):
     for name, expected in files.items():
         if preflight.checksum(preflight.asset(directory, name)) != expected:
             raise ValueError(f"installed profile asset changed: {name}")
+    if deployment.get("driver_version") == "v3":
+        if "jira_handoff" not in read_profile(directory):
+            raise ValueError("the v3 profile requires Jira handoff configuration")
+        return directory, None
     path = prepared_path(directory, issue)
     snapshot = PreparedStory.model_validate(load_prepared(path, issue)).snapshot(issue)
     declared_assets(snapshot, directory, files, path)
@@ -99,9 +104,22 @@ def report_launch_blocker(blocker, response):
 def doctor(root, deployment, issue, output=None, directory=None):
     directory, story = bound_profile(root, deployment, issue, directory)
     profile = read_profile(directory)
+    publication_problem = None
+    if deployment.get("driver_version") == "v3":
+        try:
+            from .cli import publication
+            story = publication(profile, issue)
+        except PublicationError as exc:
+            publication_problem = {"check": "jira_publication", "status": "failed", **exc.diagnostic()}
+            story = {"questions": [], "criteria": {}, "decisions": [], "revision": None, "fingerprint": None}
     roles = RoleConfigs(profile["role_configs"])
     figma_enabled = profile.get("requirements_sources", {}).get("figma_mcp") is True
     sources, problems, checked_refs = {}, source_problems(story, figma_enabled=figma_enabled), {}
+    if publication_problem:
+        problems.insert(0, publication_problem)
+    if blockers := story.get("purifier_blockers"):
+        problems.insert(0, {"check": "requirements", "status": "failed", "reason": "purifier_decision",
+                            "blockers": blockers})
     if questions := material_questions(story):
         problems.insert(0, {"check": "requirements", "status": "failed", "reason": "requirements_conflict",
                             "questions": questions})
@@ -279,7 +297,8 @@ def provision_attempt(root, deployment, issue, run):
             raise ValueError("incomplete attempt contains changed assets")
     else:
         preflight.install(source, target)
-    meta = dict(**deployment, run=run, prepared_revision=story["revision"], created_ns=time.time_ns())
+    meta = dict(**deployment, run=run, prepared_revision=story["revision"] if story else None,
+                created_ns=time.time_ns())
     record(provenance, meta)
     return target, meta
 
@@ -351,6 +370,8 @@ def main(argv=None):
         command.add_argument("run", nargs="?" if name in ("doctor", "session") else None, type=identifier)
         command.add_argument("--operator-session", help="UUID of the invoking Claude session when explicitly known")
         command.add_argument("--background-id", type=identifier, help="background job ID when known by the operator")
+        if name == "start":
+            command.add_argument("--operation", type=identifier)
         if name == "resume":
             command.add_argument("--prepared", type=Path)
         if name == "status":
@@ -401,7 +422,7 @@ def main(argv=None):
                 os.execv(str(interpreter), [str(interpreter), "-I", "-m", "devfactory.operator", *raw])
             if command == "session":
                 profile, story = bound_profile(root, meta, issue, target if existing else None)
-                if blocker := launch_blocker(profile, story, session=True):
+                if story and (blocker := launch_blocker(profile, story, session=True)):
                     with observe_request(directory, command, run, identity) as response:
                         return report_launch_blocker(blocker, response)
             if not existing:
@@ -446,11 +467,13 @@ def main(argv=None):
             else:
                 if command in ("start", "resume"):
                     profile, story = bound_profile(root, meta, issue, target)
-                    if command == "start" and not (target / "state" / "runs.sqlite").is_file():
+                    if story and command == "start" and not (target / "state" / "runs.sqlite").is_file():
                         # The controller records a prepared requirements pause so the run can accept a revision.
                         if not material_questions(story) and (blocker := launch_blocker(profile, story)):
                             return report_launch_blocker(blocker, response)
                 arguments = ["start", issue, "--product", "--id", run] if command == "start" else [command, run]
+                if command == "start" and args.operation:
+                    arguments += ["--operation", args.operation]
                 if command == "resume" and args.prepared:
                     arguments += ["--prepared", str(args.prepared.resolve())]
                 for option in ("save", "follow", "detail", "calls"):

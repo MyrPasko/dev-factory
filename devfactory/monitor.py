@@ -50,7 +50,10 @@ def drive_owned(controller, run, descriptor):
 def resume_owned(controller, run, owner):
     if not os.path.samestat(os.fstat(owner.fileno()), controller.store.lock_path(run).stat()):
         raise ValueError("invalid controller lock")
-    return controller._resume(controller.status(run))
+    from .notification import notify
+    state = controller._resume(controller.status(run))
+    notify(controller, state)
+    return state
 
 
 def monitor(store, run, after, *, follow, events, calls=False, after_call=0):

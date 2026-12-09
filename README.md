@@ -6,15 +6,21 @@ The [canonical repository](https://github.com/MyrPasko/dev-factory) contains the
 
 ## Project status
 
-The v2 controller accepts a prepared story, snapshots authorized Git refs, and
-runs detached repository or product workflows with local SQLite checkpoints.
+The v3 controller verifies a Purifier publication against current Jira inputs
+before saving a run and capturing authorized Git refs. A valid package that
+needs a human decision gets a paused run ID before capture. Manual resume can
+adopt a compatible Jira revision under that ID. A personal Claude Code start
+skill routes one launch operation to the versioned Local Dev driver.
+
+The controller runs detached repository or product workflows with local SQLite checkpoints.
 Ten role configurations cover product planning, evaluation and story review
 plus seven repository roles. Each role sets its Claude model and effort. Product roles
 resume independent conversations across retries. Independent assignments can run concurrently.
 Repository and joint gates bind approvals to the tested revisions and artifacts.
 
 The repeatable suite uses synthetic stories, scripted workers and disposable
-Git repositories. It exercises the GitHub adapter with real local pushes and
+Git repositories. It covers Jira intake through a controlled transport and
+executes newly created checks and fixtures on exact local candidate revisions. It exercises the GitHub adapter with real local pushes and
 controlled GitHub responses. Installed profiles can select GitHub delivery.
 An authenticated Claude smoke, a dedicated integration environment and a
 separately authorized hosted PR run supply live compatibility evidence.

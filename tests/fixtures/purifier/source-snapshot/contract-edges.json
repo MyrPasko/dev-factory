@@ -1,0 +1,131 @@
+{
+  "input": {
+    "story": {
+      "id": "10004",
+      "key": "AC-4",
+      "fields": {
+        "customfield_10054": [
+          {
+            "self": "https://site-a.example/rest/api/3/customFieldOption/1",
+            "id": "1",
+            "value": "b"
+          },
+          {
+            "self": "https://site-a.example/rest/api/3/customFieldOption/01",
+            "id": "01",
+            "value": "a"
+          },
+          {
+            "self": "https://site-a.example/rest/api/3/customFieldOption/0",
+            "id": "١",
+            "value": "arabic-digit id"
+          }
+        ],
+        "assignee": {
+          "self": "https://site-a.example/rest/api/3/user?accountId=u1",
+          "accountId": "u1",
+          "avatarUrls": {
+            "48x48": "https://avatar.example/u1"
+          },
+          "displayName": "User"
+        },
+        "customfield_10127": {
+          "big": 1000000000000000000000,
+          "rounded": 12345678901234567890,
+          "one": 1.0,
+          "😀": "astral key",
+          "￿": "last BMP key",
+          "numbers": [
+            {
+              "id": 2
+            },
+            {
+              "id": 1
+            }
+          ],
+          "mixed": [
+            {
+              "id": "2"
+            },
+            "x"
+          ]
+        },
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "ctl \u0001\u001f del  ls   c1 "
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "epic": null,
+    "comments": [],
+    "attachments": [],
+    "selection": {
+      "fields": [
+        "customfield_10054",
+        "assignee",
+        "customfield_10127",
+        "description"
+      ],
+      "epic_fields": [],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": []
+    }
+  },
+  "expected": {
+    "scheme": "jira-source-snapshot/1",
+    "story": "AC-4",
+    "selection": {
+      "fields": [
+        "assignee",
+        "customfield_10054",
+        "customfield_10127",
+        "description"
+      ],
+      "epic_fields": [],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": []
+    },
+    "sources": [
+      {
+        "id": "AC-4/epic",
+        "digest": "059c12e9b015b4ac525b4016e72f003640ffee220ede6d488caca2672e3c4650"
+      },
+      {
+        "id": "AC-4/field/assignee",
+        "digest": "4e1739b9d8273d0c12011a1940d4177c6a6557421c45635cab3775b4ea851a95"
+      },
+      {
+        "id": "AC-4/field/customfield_10054",
+        "digest": "61dae81f11a7529e71a344dc1fb2bd015c3b3b153ba7b26cc2b1fffaf748e425"
+      },
+      {
+        "id": "AC-4/field/customfield_10127",
+        "digest": "5573677d75d2fee7fd704034e245c0ff4b150ff8a8aef1e96ae1a26d31529160"
+      },
+      {
+        "id": "AC-4/field/description",
+        "digest": "6137d2262051f253c1abd83cdf79298ca5c2b091c865aca1791534759428b2f5"
+      },
+      {
+        "id": "AC-4/identity",
+        "digest": "e72b023205bcee8d113c62233252bab9d97e3968891bff0aead9bea559fa4e9e"
+      }
+    ],
+    "digest": "a39ed320bbb784e330dd2a57697a66b1002698bb1cebc6ca3867a53db0d5c22f"
+  }
+}

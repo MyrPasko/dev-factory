@@ -1,0 +1,24 @@
+{
+  "format": "purifier-publication/1",
+  "story": {
+    "key": "DEMO-42",
+    "id": "100042"
+  },
+  "revision": 3,
+  "published_at": "2026-12-08T10:09:00.000Z",
+  "analysis": {
+    "format": "purifier-full-analysis/1",
+    "attachment_id": "30003",
+    "filename": "purifier-analysis-DEMO-42.yaml",
+    "size": 4981,
+    "sha256": "5ca100acbd5514e50396acd70bddf757f27ecd2b274480dd7ed7484e7592f6ec"
+  },
+  "replan": {
+    "format": "run-scope-replan/2",
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "attachment_id": "30004",
+    "filename": "run-scope-replan-DEMO-42.yaml",
+    "size": 1579,
+    "sha256": "a231138f9737e5172d09e0a56b69abd3b944daa55f0fea32f1e5b6749df251c9"
+  }
+}

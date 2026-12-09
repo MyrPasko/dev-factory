@@ -1,0 +1,37 @@
+{
+  "revision": 2,
+  "analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+  "analyzed_at": "2026-12-08T09:30:00.000Z",
+  "published_at": "2026-12-08T10:04:00.000Z",
+  "replan": {
+    "id": "RSR-DEMO-42-removal-without-soft-delete",
+    "sha256": "455cdf088e91a69889820f52ad3979f9b81909e06ac90c17d6deff94792771ed",
+    "binds_analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+    "adopted_at": "2026-12-08T10:03:00.000Z",
+    "adopted_against": {
+      "analysis_sha256": "61d254c688adb288d2ca9421fe9b421e6912609c943749f4b0a4b8b46ff2e38f",
+      "analyzed_at": "2026-12-08T09:30:00.000Z"
+    },
+    "rebinding": null
+  },
+  "withdrawn_replan": null,
+  "source_snapshot_digest": "7ed94c82cac2b9e6073ef47d91f9ddb972ef67c45f5c309f9a496675c8e21614",
+  "publication_comment_id": "20001",
+  "open_blockers": [
+    "B-PRE-001"
+  ],
+  "blocker_coverage": [
+    {
+      "id": "B-PRE-001",
+      "covered_requirements": [
+        "ITEM-002",
+        "ITEM-003"
+      ],
+      "uncovered_requirements": [],
+      "fully_covered": true
+    }
+  ],
+  "still_blocking": [],
+  "expected_dev_factory_outcome": "eligible_to_resume_after_operator_resume",
+  "reason": "Same story inputs; the Developer adopted a replan after the analysis and before publication, and its replace + postpone changes together address every requirement B-PRE-001 affects."
+}

@@ -1,0 +1,122 @@
+{
+  "input": {
+    "story": {
+      "id": "10003",
+      "key": "AC-3",
+      "fields": {
+        "summary": "Таблиця результатів 😀",
+        "description": {
+          "type": "doc",
+          "version": 1,
+          "content": [
+            {
+              "type": "table",
+              "attrs": {
+                "layout": "default",
+                "width": 1e-7
+              },
+              "content": [
+                {
+                  "type": "tableRow",
+                  "content": [
+                    {
+                      "type": "tableCell",
+                      "attrs": {
+                        "colwidth": [
+                          150.5
+                        ]
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Значення € \"лапки\" \\ слеш"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "customfield_10127": {
+          "ключ": 1e+21,
+          "b": 0,
+          "a": 0.1
+        }
+      }
+    },
+    "epic": null,
+    "comments": [],
+    "attachments": [
+      {
+        "id": "20002",
+        "bytes_base64": "AP+ACg=="
+      }
+    ],
+    "selection": {
+      "fields": [
+        "summary",
+        "description",
+        "customfield_10127"
+      ],
+      "epic_fields": [],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": [
+        "20002"
+      ]
+    }
+  },
+  "expected": {
+    "scheme": "jira-source-snapshot/1",
+    "story": "AC-3",
+    "selection": {
+      "fields": [
+        "customfield_10127",
+        "description",
+        "summary"
+      ],
+      "epic_fields": [],
+      "comment_authors": [
+        "po-account-1"
+      ],
+      "attachment_ids": [
+        "20002"
+      ]
+    },
+    "sources": [
+      {
+        "id": "AC-3/attachment/20002",
+        "digest": "6d6f7836f1e146dc0204afb5133dae52fdc05603d8ac2dc793b481b0e0829fd1"
+      },
+      {
+        "id": "AC-3/epic",
+        "digest": "059c12e9b015b4ac525b4016e72f003640ffee220ede6d488caca2672e3c4650"
+      },
+      {
+        "id": "AC-3/field/customfield_10127",
+        "digest": "7ca9f3625e8fb9f0c1a2ce199bfe805dcfb69911b43d0836ef6987c449eb24b3"
+      },
+      {
+        "id": "AC-3/field/description",
+        "digest": "539803f242dee8aa98534f223f85308a708da7c24389ad170d8f45150baf7802"
+      },
+      {
+        "id": "AC-3/field/summary",
+        "digest": "e5632558b608d5e1e6c0a112a4f6de444fd64fff8165cf886a1850800c4b0ed7"
+      },
+      {
+        "id": "AC-3/identity",
+        "digest": "e455b072450ff2781eab9164914c286573d76eaedc1298a527158fc872c091a9"
+      }
+    ],
+    "digest": "7d327f1704c61e472d22fa283b83adb9858b6c568644cd57c91dac1e387b1716"
+  }
+}

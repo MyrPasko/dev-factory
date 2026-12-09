@@ -1,0 +1,5 @@
+{
+  "expected_dev_factory_outcome": "publication_integrity_error",
+  "reason": "Revision 1 is pinned with replan \"none\"; this record reuses revision 1 with a replan.",
+  "pinned": "revision-1/publication-record.json"
+}
