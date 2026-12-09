@@ -213,12 +213,24 @@ class Observation:
                 timings[step] = {"started_ms": row["started_ms"]}
             else:
                 timings.pop(step, None)
-        return {
+        attempt = {
             "id": run, "name": safe(state.get("repo"), IDENTIFIER), "kind": kind,
             "status": status, "reason": reason, "current": active,
             "next": safe(state.get("next"), CODE), "incoming": incoming,
             "nodes": flags, "edges": used, "timings": timings,
         }
+        if child:
+            # Only graph-step calls count. Their child processes are included in step wall time.
+            finished = [row["duration_ms"] for row in steps if "duration_ms" in row]
+            started = timings.get(active, {}).get("started_ms")
+            work_time = {"duration_ms": sum(finished)}
+            if started is not None:
+                work_time["started_ms"] = started
+            if len(finished) + (started is not None) < len(steps):
+                work_time["incomplete"] = True
+            if finished or started is not None:
+                attempt["work_time"] = work_time
+        return attempt
 
     def refresh(self):
         root_owned = owned(self.directory, self.run)

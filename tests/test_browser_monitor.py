@@ -89,6 +89,39 @@ class BrowserMonitorTests(unittest.TestCase):
             self.assertIsNone(again["root"]["incoming"])
             self.assertEqual(again["root"]["current"], "planner")
 
+    def test_repository_clock_preserves_every_measured_visit_across_pause_and_resume(self):
+        child = "demo~repo~api"
+        self.save("demo", "product", next="delegate", assignments=[{"repo": "api"}])
+        self.save(child, parent="demo", repo="api")
+        self.call(child, "preflight", "planner", duration_ns=1_000_000_000)
+        planner, _ = self.call(child, "planner", "plan_evaluator", duration_ns=7_000_000_000)
+        self.call(child, "planner", "completed", kind="worker", parent=planner, duration_ns=6_000_000_000)
+        visit, entry = self.call(child, "planner", started_ns=30_000_000_000)
+
+        with self.store.exclusive("demo"), self.store.exclusive(child):
+            running = self.view.payload(-1)["branches"][0]
+            self.assertEqual(running["timings"]["planner"], {"started_ms": 30_000})
+            self.assertEqual(running["work_time"], {"duration_ms": 8000, "started_ms": 30_000})
+
+            entry.update(outcome="developer_decision", duration_ns=3_000_000_000)
+            self.store.db.execute("UPDATE calls SET body=? WHERE id=?", (json.dumps(entry), visit))
+            self.save(child, parent="demo", repo="api", status="paused", reason="developer_decision",
+                      next="__end__", retry="planner")
+            paused = self.view.payload(-1)["branches"][0]
+            self.assertEqual(paused["status"], "paused")
+            self.assertEqual(paused["timings"]["planner"], {"duration_ms": 3000})
+            self.assertEqual(paused["work_time"], {"duration_ms": 11000})
+
+            self.save(child, parent="demo", repo="api")
+            self.call(child, "planner", started_ns=90_000_000_000)
+            resumed = Observation(self.profile, "demo").payload(-1)["branches"][0]
+            self.assertEqual(resumed["timings"]["planner"], {"started_ms": 90_000})
+            self.assertEqual(resumed["work_time"], {"duration_ms": 11000, "started_ms": 90_000})
+
+        interrupted = self.view.payload(-1)["branches"][0]
+        self.assertEqual(interrupted["status"], "interrupted")
+        self.assertEqual(interrupted["work_time"], {"duration_ms": 11000, "incomplete": True})
+
     def test_preparation_pause_has_no_active_planner(self):
         state = dict(id="demo", kind="product", status="paused", retry="planner",
                      next="__end__", reason="purifier_decision")

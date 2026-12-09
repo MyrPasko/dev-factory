@@ -48,25 +48,37 @@ function formatTime(ms, running = false) {
   return fields.map(field => String(field).padStart(2, "0")).join(":");
 }
 
-function showTiming(element, timing) {
+function renderTime(element, now) {
+  const {durationMs, startedMs} = element.dataset;
+  const running = startedMs !== undefined;
+  const elapsed = running ? Math.max(0, now - Number(startedMs)) : 0;
+  const prefix = element.hasAttribute("data-incomplete") ? "≥ " : "";
+  element.textContent = prefix + formatTime(Number(durationMs) + elapsed, running);
+}
+
+function showTiming(element, timing, label) {
   const running = Number.isFinite(timing?.started_ms);
   const measured = Number.isFinite(timing?.duration_ms);
   element.hidden = !running && !measured;
-  if (running) {
-    element.dataset.startedMs = timing.started_ms;
-    element.textContent = formatTime(Math.max(0, Date.now() - timing.started_ms), true);
-  } else {
-    delete element.dataset.startedMs;
-    element.textContent = measured ? formatTime(timing.duration_ms) : "";
+  if (running) element.dataset.startedMs = timing.started_ms;
+  else delete element.dataset.startedMs;
+  element.dataset.durationMs = measured ? timing.duration_ms : 0;
+  element.toggleAttribute("data-incomplete", Boolean(timing?.incomplete));
+  if (element.hidden) {
+    element.textContent = "";
+    element.title = "";
+    return;
   }
-  element.title = running ? "Time since this operation started" : measured ? "Recorded duration" : "";
+  const description = label || (running ? "Time since this operation started" : "Recorded duration");
+  element.title = timing?.incomplete ? description + " (observed time only)" : description;
+  renderTime(element, Date.now());
 }
 
 function tickTimers() {
   if (!connected) return;
   const now = Date.now();
   for (const element of document.querySelectorAll(".elapsed[data-started-ms]")) {
-    element.textContent = formatTime(Math.max(0, now - Number(element.dataset.startedMs)), true);
+    renderTime(element, now);
   }
 }
 
@@ -183,7 +195,8 @@ function drawGraph() {
     elements.title.textContent = box.name + (expandable ? (isExpanded ? " ▴" : " ▾") : "");
     elements.status.textContent = legend[tone];
     elements.current.textContent = description || "";
-    showTiming(elements.elapsed, scope.timings?.[box.branch ? current : box.step]);
+    if (box.branch) showTiming(elements.elapsed, scope.work_time, "Total repository work time");
+    else showTiming(elements.elapsed, scope.timings?.[box.step]);
     if (elements.elapsed.hidden) elements.node.removeAttribute("aria-describedby");
     else elements.node.setAttribute("aria-describedby", elements.elapsed.id);
     elements.node.setAttribute("aria-label", [box.name, legend[tone], description].filter(Boolean).join(", "));

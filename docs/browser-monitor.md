@@ -37,6 +37,10 @@ run independently.
 - Active nodes and processes show elapsed time since the recorded start. After
   a step ends, its node shows the recorded duration of its last visit. A
   retried step uses its new start, and an unobserved finish has no timer.
+  The repository card adds all measured step visits, including retries, and
+  the elapsed time of its current step. This total excludes time spent waiting
+  between visits and counts nested processes only through their containing step.
+  The `≥` marker identifies a subtotal when some visits have no measured end.
 - Active edges between steps require an observed handoff within the same
   controller invocation. Dashed amber return edges show routes such as plan
   revisions and repairs. Click an edge for its recorded transition count.
