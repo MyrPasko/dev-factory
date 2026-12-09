@@ -71,6 +71,45 @@ class EditTests(unittest.TestCase):
                     repo.apply(state["branch"], tip, [{"path": "view.py", "content": invalid}], "invalid")
             self.assertEqual(ref(repo.path, state["branch"]), tip)
 
+    def test_locale_keys_preserve_existing_members_and_reject_duplicates_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_fixture(tmp)
+            seed = root / "web"
+            locale = "public/locales/en-US.json"
+            file = seed / locale
+            file.parent.mkdir(parents=True)
+            original = b'{\r\n  "beta": "keep \\u006d",\r\n  "gamma": "keep n"\r\n}\r\n'
+            file.write_bytes(original)
+            (seed / ".gitattributes").write_text(f"{locale} -text\n")
+            git(seed, "add", locale, ".gitattributes")
+            git(seed, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "add locale fixture")
+            repo = GitRepo(root / "probe.git", seed)
+            base = repo.start("probe", git(seed, "rev-parse", "HEAD"))
+            locale_edit = {"op": "add_locale_keys", "path": locale, "entries": [
+                {"key": "zulu", "value": "last"},
+                {"key": "delta", "value": "between"},
+                {"key": "alpha", "value": "first"},
+            ]}
+            # Delta sorts before gamma and the old escape and CRLF bytes are preserved.
+            response = Changes.model_validate({"verdict": "complete", "edits": [locale_edit], "evidence": ["fixture"]})
+            tip = repo.apply("probe", base, [response.edits[0].model_dump()], "localize")
+            with repo.checkout(tip) as tree:
+                self.assertEqual((tree / locale).read_bytes(), (
+                    b'{\r\n  "alpha": "first",\r\n  "beta": "keep \\u006d",\r\n'
+                    b'  "delta": "between",\r\n  "gamma": "keep n",\r\n  "zulu": "last"\r\n}\r\n'
+                ))
+            for invalid in (
+                [{"key": "alpha", "value": "replacement"}],
+                [{"key": "repeat", "value": "a"}, {"key": "repeat", "value": "b"}],
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(InvalidBatch):
+                    repo.apply("probe", tip, [
+                        {"path": "another.txt", "content": "would be a new file"},
+                        {**locale_edit, "entries": invalid},
+                    ], "invalid-locale")
+                self.assertEqual(ref(repo.path, "probe"), tip)
+
     def test_smoke_applies_a_typed_write_and_rejects_other_edits_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture(tmp)
