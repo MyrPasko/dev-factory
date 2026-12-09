@@ -29,7 +29,7 @@ class Assessment(Model):
 
 
 class JiraTransport:
-    """Jira Cloud v3 JSON over HTTPS using an operator-provided Authorization header."""
+    """Jira Cloud v3 JSON and attachment bytes over authenticated HTTPS."""
 
     def __init__(self, origin: str, authorization: str):
         parsed = urlsplit(origin)
@@ -61,7 +61,7 @@ class JiraTransport:
             data=json.dumps(body).encode() if body is not None else None,
             headers={
                 "Authorization": self.authorization,
-                "Accept": "application/octet-stream" if binary else "application/json",
+                "Accept": "*/*" if binary else "application/json",
                 "Content-Type": "application/json",
             },
         )
