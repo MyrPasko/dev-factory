@@ -9,7 +9,7 @@ import os
 import subprocess
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 from .privacy import disable_exports, repository_test_environment
@@ -892,10 +892,11 @@ class Controller:
             request["polish_change"] = s.get("polish_change")
         session = self._session(s, role, review_identity)
         product_planner = s["kind"] == "product" and role == "planner"
+        repository_timeout = None
         if s["kind"] == "product" and role in evidence.PLANNING_ROLES:
             request["timeout_seconds"] = 3600
         elif s["kind"] == "repository":
-            request["timeout_seconds"] = 3600 if role in {"plan_evaluator", "requirements", "executor"} else 1800
+            repository_timeout = 3600 if role in {"plan_evaluator", "requirements", "executor"} else 1800
         staged_evidence = {}
         with ExitStack() as stack:
             if s["kind"] == "repository":
@@ -958,14 +959,22 @@ class Controller:
             for attempt in range(3):
                 try:
                     with self._operation(s, "worker", role, call_reason) as call:
+                        timeout_override = None
+                        if repository_timeout is not None:
+                            timeout_override = s.get("next_role_timeout_seconds", {}).pop(role, None)
+                            request["timeout_seconds"] = repository_timeout if timeout_override is None else timeout_override
+                        if "timeout_seconds" in request:
+                            call["timeout_seconds"] = request["timeout_seconds"]
                         call.update(configured_model=request["model"], configured_effort=request["effort"])
                         if session:
                             request["session"] = {"id": session["id"], "resume": session["sent"]}
                             call["session"] = session["id"]
                             call["resumed"] = session["sent"]
                             session["sent"] = True
-                            self.store.save(s)
-                        persist(call)
+                        with self.store.transaction() if timeout_override is not None else nullcontext():
+                            if session or timeout_override is not None:
+                                self.store.save(s)
+                            persist(call)
                         out = schema.validate_python(self.worker.run(role, request, cwd)).model_dump()
                         if shared and role in evidence.PLANNING_ROLES:
                             if out["verdict"] in ("propose", "accept"):

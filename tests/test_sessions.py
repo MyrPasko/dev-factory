@@ -118,6 +118,40 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len({s["id"] for s in state["sessions"].values()}), 3)
         self.assertTrue(all(s["closed"] for s in state["sessions"].values()))
 
+    def test_repository_role_timeout_override_survives_resume(self):
+        first = build(self.root)
+        scripted = first.worker.run
+
+        def interrupt_executor(role, request, directory):
+            if role == "executor":
+                self.assertEqual(request["timeout_seconds"], 3600)
+                raise KeyboardInterrupt()
+            return scripted(role, request, directory)
+
+        with patch.object(first.worker, "run", interrupt_executor), self.assertRaises(KeyboardInterrupt):
+            first.start("DEMO-1", self.assignments[:1], run="timeout-override")
+        checkpoint = first.store.load("timeout-override")
+        checkpoint["next_role_timeout_seconds"] = {"executor": 7200}
+        first.store.save(checkpoint)
+
+        second = build(self.root)
+        scripted = second.worker.run
+
+        def retry_executor(role, request, directory):
+            if role == "executor" and request["timeout_seconds"] == 7200:
+                return {}
+            return scripted(role, request, directory)
+
+        with patch.object(second.worker, "run", retry_executor):
+            result = second.resume("timeout-override")
+        self.assertEqual(result["status"], "done", result.get("detail"))
+        self.assertNotIn("executor", result["next_role_timeout_seconds"])
+        calls = second.store.calls("timeout-override")
+        self.assertEqual([row["timeout_seconds"] for row in calls
+                          if row["kind"] == "worker" and row["name"] == "executor"], [3600, 7200, 3600])
+        self.assertEqual({row["timeout_seconds"] for row in calls
+                          if row["kind"] == "worker" and row["name"] == "reviewer"}, {1800})
+
     def test_product_revision_opens_a_fresh_planner_conversation(self):
         story = json.loads((self.root / "prepared/DEMO-1.json").read_text())
         first = build(self.root)
