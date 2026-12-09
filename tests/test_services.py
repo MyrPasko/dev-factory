@@ -1,11 +1,24 @@
 import json
 import unittest
+from io import BytesIO
 from unittest.mock import Mock, patch
 
-from devfactory.services import GitHubDelivery, JiraCloud
+from devfactory.services import GitHubDelivery, JiraCloud, JiraTransport
 
 
 class ServiceTests(unittest.TestCase):
+    def test_jira_transport_accepts_attachment_media_types_and_keeps_json_requests(self):
+        jira = JiraTransport("https://jira.example.invalid", "Bearer synthetic")
+        yaml = b"format: purifier-full-analysis/1\n"
+        with patch("devfactory.services.request.build_opener") as build_opener:
+            opener = build_opener.return_value
+            opener.open.side_effect = [BytesIO(yaml), BytesIO(b'{"fields": {}}')]
+            self.assertEqual(jira("GET", "/rest/api/3/attachment/content/42?redirect=false", None), yaml)
+            self.assertEqual(jira("GET", "/rest/api/3/issue/DEMO-1", None), {"fields": {}})
+            attachment, issue = (call.args[0] for call in opener.open.call_args_list)
+            self.assertEqual(attachment.get_header("Accept"), "*/*")
+            self.assertEqual(issue.get_header("Accept"), "application/json")
+
     def test_jira_pages_pm_answers_and_reconciles_comments(self):
         comments = [
             {"author": {"accountId": "developer"}, "id": "10", "body": "unapproved suggestion"},
