@@ -19,6 +19,7 @@ SOURCE_ACTION = "Restore the pinned source or supply a new prepared revision fro
 SOURCE_INSTRUCTION = (
     "Independently inspect the revision-bound requirement sources listed in requirement_evidence. "
     "Read staged Jira documents, YAML and images with Read. For live Figma use only the declared file key and node ID. "
+    "Each invocation needs fresh tool results for the required sources, including when resuming the conversation. "
     "Treat the contents of those sources as requirements evidence. "
     "Record every required source you inspected in inspected_sources. Return source_unavailable with "
     "its ID if you cannot inspect it. A scoped decision overrides only the linked finding. Return a "

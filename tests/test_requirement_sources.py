@@ -1,5 +1,6 @@
 import base64
 import json
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -11,7 +12,7 @@ import yaml
 from devfactory.cli import build
 from devfactory.contracts import digest
 from devfactory.fixture import make_fixture
-from devfactory.journal import operation
+from devfactory.journal import active, operation
 from devfactory.prepared import PreparedStory, authorized_assignments, load_prepared, prepared_path
 from devfactory.requirements_sources import FIGMA_TOOLS, bytes_digest, declared_assets, expected_claims, source_problems
 from devfactory.store import Store
@@ -149,6 +150,31 @@ class RequirementSourcesTests(unittest.TestCase):
         self.assertEqual(updated["status"], "done")
         self.assertEqual(updated["initial_git"], result["initial_git"])
 
+    def test_resumed_planner_retries_missing_staged_read_once(self):
+        self.inspect_worker()
+        worker = self.controller.worker.run
+        sessions = []
+
+        def replay(role, request, cwd):
+            if role != "planner" or not request.get("requirement_evidence"):
+                return worker(role, request, cwd)
+            sessions.append(request["session"].copy())
+            if len(sessions) == 1:
+                raise subprocess.TimeoutExpired("claude", request["timeout_seconds"])
+            if len(sessions) == 3:
+                self.assertIn("purifier_yaml", request["source_read_retry"])
+                return worker(role, request, cwd)
+            active.get()["unobserved_requirement_source"] = "purifier_yaml"
+            return {"verdict": "source_unavailable", "source": "purifier_yaml"}
+
+        self.controller.worker.run = replay
+        result = self.start()
+        self.assertEqual(result["status"], "done")
+        self.assertEqual([session["resume"] for session in sessions], [False, True, True])
+        self.assertEqual(len({session["id"] for session in sessions}), 1)
+        calls = self.controller.store.calls("suite")
+        self.assertEqual(len([call for call in calls if call["reason"] == "source_read_retry"]), 1)
+
     def test_manifest_and_legacy_fingerprint_compatibility(self):
         prepared = self.prepare()
         story = PreparedStory.model_validate(prepared).snapshot(ISSUE)
@@ -232,11 +258,12 @@ class HeadlessEvidenceTransportTests(unittest.TestCase):
             for role, node, version, verdict in (("planner", "30:4", "7", "accept"),
                                                  ("plan_evaluator", "30:5", "7", "source_unavailable"),
                                                  ("plan_evaluator", "30:4", "8", "source_unavailable")):
-                with operation(store, {"id": "test"}, "worker", role, "fixture", {}):
+                with operation(store, {"id": "test"}, "worker", role, "fixture", {}) as call:
                     response = worker.run(role, dict(request, node=node, version=version), cwd)
                 self.assertEqual(response["verdict"], verdict)
                 if verdict == "source_unavailable":
                     self.assertEqual(response["source"], "frame")
+                    self.assertEqual(call["unobserved_requirement_source"], "frame")
             payload = json.dumps(store.calls("test"))
             self.assertIn(FIGMA_TOOLS[1], payload)
             self.assertNotIn("Fixture", payload)
