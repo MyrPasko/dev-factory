@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from devfactory import cli, delegation, jira_snapshot, joint
+from devfactory import candidate_checks, cli, delegation, jira_snapshot, joint
 from devfactory.adapters import git
 from devfactory.contracts import digest
 from devfactory.fixture import ScriptedWorker, make_fixture
@@ -305,7 +305,17 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         args = Namespace(product=True, id="scoped-joint", operation=None, prepared=None,
                          directory=self.fixture, issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
         self.mock.use("revision-2")
-        with patch.object(driver.worker, "run", side_effect=worker):
+        run_joint = joint.run
+
+        def run_saved_stand_plan(core, state, *args):
+            contract = state["contract"]
+            annotated = {
+                name: {**check, "test": check["test"] + " :: " + candidate_checks.marker(name, check)}
+                for name, check in contract["candidate_checks"].items()
+            }
+            return run_joint(core, {**state, "contract": {**contract, "candidate_checks": annotated}}, *args)
+
+        with patch.object(driver.worker, "run", side_effect=worker), patch.object(joint, "run", run_saved_stand_plan):
             outcome = cli.v3_start(driver, args, time.time_ns(), self.mock)
         self.assertEqual(outcome["status"], "done", outcome.get("detail"))
         self.assertTrue(planner_checks)
@@ -318,6 +328,37 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         candidate = outcome["local_delivery"]["candidates"]["api-tests"]
         self.assertEqual(receipt["revisions"]["api-tests"], candidate["sha"])
         self.assertEqual(git(candidate["git_dir"], "ls-tree", candidate["base"], "--", "scenarios"), "")
+
+    def test_candidate_check_paths_are_strict_and_saved_test_notes_retain_marker_binding(self):
+        tree = self.fixture / "api-tests"
+        file = tree / "scenarios/report.py"
+        file.parent.mkdir()
+        check = {"criterion": "AC1", "observation": "approved evidence", "repo": "api-tests",
+                 "runner": "python", "test": "scenarios/report.py"}
+        name = "report"
+        approved_marker = candidate_checks.marker(name, check)
+        file.write_text("# " + approved_marker + "\n")
+        git(tree, "add", check["test"])
+        state = {"kind": "product", "issue": {"purifier": {"format": "fixture"}},
+                 "assignments": [{"repo": "api-tests", "criteria": ["AC1"]}]}
+        plan = {"clauses": [{"criterion": "AC1", "observations": ["approved evidence"],
+                            "proof_types": {"approved evidence": ["scenario"]}}],
+                "candidate_checks": {name: check}}
+        self.assertEqual(candidate_checks.plan_errors(self.controller, state, plan), [])
+        normalized = candidate_checks.files(check, tree, approved_marker)
+        annotated = {**check, "test": check["test"] + " :: " + approved_marker + " " + "details " * 60}
+        oversized = {**check, "test": "scenarios/" + "é" * 130 + ".py"}
+        for bad in (annotated, oversized):
+            with self.subTest(path=bad["test"][:40]):
+                invalid = {**plan, "candidate_checks": {name: bad}}
+                self.assertIn("only exact repository-relative test and fixture paths",
+                              candidate_checks.plan_errors(self.controller, state, invalid)[0])
+        self.assertEqual(candidate_checks.files(annotated, tree, approved_marker), normalized)
+        with self.assertRaisesRegex(ValueError, "exact repository-relative"):
+            candidate_checks.files(annotated, tree, "DFCHKincorrect")
+        file.write_text("# wrong marker\n")
+        with self.assertRaisesRegex(ValueError, "missing the approved case marker"):
+            candidate_checks.files(annotated, tree, approved_marker)
 
     def test_planned_joint_scenario_needs_a_matching_execution_receipt(self):
         check = {"criterion": "ITEM-002", "observation": "Exclude removed participants", "lane": "api",

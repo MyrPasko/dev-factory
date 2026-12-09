@@ -788,6 +788,8 @@ class Controller:
                 configured["instruction"] += (
                     "\nDeclare complete assignment inputs, including empty artifact/verification dependencies where independent. "
                     "Plan evidence for each effective observation. Select candidate_checks for executable scenario proof. "
+                    "Use exact repository-relative file paths for candidate_checks.test and fixtures. "
+                    "Put test names and scenario descriptions in plan steps or evidence. "
                     "Use a runner with a joint_lane for behavior that requires the isolated integration stand. "
                     "Reuse a suitable test or implement the approved test and fixtures within the runner's authorized paths. "
                     "For every stand check, put the generated case_markers value in the executing test's display name or title."

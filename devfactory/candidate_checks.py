@@ -1,5 +1,6 @@
 """Check capabilities before implementation and execute approved candidate tests."""
 
+import errno
 import json
 import os
 import re
@@ -18,7 +19,9 @@ def relative_path(name):
     path = PurePosixPath(name)
     return (path.as_posix() == name and not path.is_absolute() and ".." not in path.parts
             and not any(part == ".git" for part in path.parts) and path.parts
-            and not name.startswith("-") and "\\" not in name and not any(ord(ch) < 32 for ch in name))
+            and not name.startswith("-") and "\\" not in name and " :: " not in name
+            and not any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in name)
+            and all(len(part.encode("utf-8")) <= 255 for part in path.parts))
 
 
 def capability_errors(profile):
@@ -73,8 +76,10 @@ def plan_errors(controller, state, plan, *, tree=None):
                 or repo not in runner.get("repos", []) or len(set(paths)) != len(paths)):
             errors.append(f"Candidate check {name} has an invalid observation, runner or repository.")
             continue
-        if not all(relative_path(p) and any(PurePosixPath(p).is_relative_to(root) for root in runner["paths"])
-                   for p in paths):
+        if not all(relative_path(path) for path in paths):
+            errors.append(f"Candidate check {name} must list only exact repository-relative test and fixture paths.")
+            continue
+        if not all(any(PurePosixPath(path).is_relative_to(root) for root in runner["paths"]) for path in paths):
             errors.append(f"Candidate check {name} must use paths authorized for its runner.")
             continue
         bare, sha = tree(repo) if tree else (None, None)
@@ -91,16 +96,33 @@ def marker(name, check):
     return "DFCHK" + digest([name, check["criterion"], check["observation"]])[:20]
 
 
+def test_path(check, case_marker=None):
+    # Older saved stand plans put a marked test description in the path field.
+    path, separator, description = check["test"].partition(" :: ")
+    if separator and case_marker and case_marker in description:
+        return path
+    return check["test"]
+
+
 def files(check, tree, case_marker=None):
     root = Path(tree).resolve()
+    test = test_path(check, case_marker)
     digests = {}
-    for path in [check["test"], *check.get("fixtures", [])]:
+    for path in [test, *check.get("fixtures", [])]:
+        path_error = f"{check['repo']}: use an exact repository-relative test or fixture path"
+        if not relative_path(path):
+            raise ValueError(path_error)
         candidate = root / path
-        if (not relative_path(path) or not candidate.is_file() or candidate.resolve() != candidate
-                or not git(root, "--literal-pathspecs", "ls-files", "--", path)):
-            raise ValueError(f"Missing pinned test or fixture: {check['repo']}/{path}")
-        contents = candidate.read_bytes()
-        if path == check["test"] and case_marker and case_marker.encode() not in contents:
+        try:
+            if (not candidate.is_file() or candidate.resolve() != candidate
+                    or not git(root, "--literal-pathspecs", "ls-files", "--", path)):
+                raise ValueError(f"Missing pinned test or fixture: {check['repo']}/{path}")
+            contents = candidate.read_bytes()
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            raise ValueError(path_error) from exc
+        if path == test and case_marker and case_marker.encode() not in contents:
             raise ValueError(f"{check['repo']}/{path} is missing the approved case marker {case_marker}")
         digests[path] = sha256(contents)
     return digests
