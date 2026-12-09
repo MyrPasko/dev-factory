@@ -39,8 +39,10 @@ print(json.dumps({"subtype":"success", "structured_output":{"response":request["
 SCENARIOS = """
 import json, os, sys
 from pathlib import Path
+from unittest.mock import patch
 from devfactory.cli import build
 from devfactory.fixture import ScriptedWorker, make_fixture
+from devfactory.repository_gate import measure
 from devfactory.workers import ClaudeWorker
 root = make_fixture(Path(sys.argv[1])/"fixture")
 assignments = json.loads((root/"assignments.json").read_text())
@@ -53,7 +55,17 @@ class Worker:
         request = {**request, "scripted":reply}
         return adapter.run(role, request, checkout)
 core.worker = Worker()
-assert core.start("DEMO-1", assignments[:1])["status"] == "done"
+def check_repository_environment(argv, cwd, env, timeout):
+    assert os.environ["OTEL_SDK_DISABLED"] == "true"
+    assert env["OTEL_SDK_DISABLED"] == "false"
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"].startswith("http://127.0.0.1:")
+    assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" not in env
+    for signal in ("TRACES", "METRICS", "LOGS"):
+        assert env["OTEL_" + signal + "_EXPORTER"] == "none"
+    return measure(argv, cwd, env, timeout)
+with patch("devfactory.repository_gate.measure", side_effect=check_repository_environment) as gate:
+    assert core.start("DEMO-1", assignments[:1])["status"] == "done"
+assert gate.call_count == 1
 product = build(make_fixture(Path(sys.argv[1])/"product"))
 product.worker = Worker()
 assert product.start("DEMO-1", assignments, product=True)["status"] == "done"
