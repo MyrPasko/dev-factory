@@ -12,7 +12,7 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-from .privacy import disable_exports
+from .privacy import disable_exports, repository_test_environment
 from .store import Store
 from .journal import interrupted_calls, operation, persist, run_process
 from .snapshot import SnapshotError, bare_path, manifest, saved_snapshot
@@ -1315,7 +1315,8 @@ class Controller:
         with repo.checkout(s["sha"]) as path:
             sha = git(path, "rev-parse", "HEAD")
             with self._operation(s, "command", "unit", "repository gate", sha=sha) as call:
-                measured = repository_gate.measure(cfg["unit"], path, dict(os.environ), cfg.get("timeout", 120))
+                env = repository_test_environment(os.environ)
+                measured = repository_gate.measure(cfg["unit"], path, env, cfg.get("timeout", 120))
                 code = measured["exit"]
                 outcome = repository_gate.classification("unit", measured, cfg.get("unit_gate", {}))
                 call["peak_rss_bytes"] = measured["peak_rss_bytes"]

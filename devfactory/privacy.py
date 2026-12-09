@@ -36,6 +36,14 @@ def local_environment(parent):
     return env
 
 
+def repository_test_environment(parent):
+    """Permit in-process telemetry in tests while keeping exporters disabled."""
+    env = local_environment(parent)
+    env.update(OTEL_SDK_DISABLED="false", OTEL_TRACES_EXPORTER="none",
+               OTEL_METRICS_EXPORTER="none", OTEL_LOGS_EXPORTER="none")
+    return env
+
+
 def worker_environment(parent):
     env = local_environment(parent)
     for key in _PARENT_SESSION | {"DEV_FACTORY_JIRA_AUTHORIZATION"}:
