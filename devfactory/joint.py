@@ -39,6 +39,15 @@ def accept_report(report, expected, spec, directory):
     if (len(observed) != len(rows) or set(observed) != set(expected["scenarios"])
             or any(r["passed"] is not True or not isinstance(r.get("facts"), dict) or not r["facts"] for r in rows)):
         raise ValueError("missing, duplicated or unsuccessful named scenario")
+    for name, check in expected.get("scenario_checks", {}).items():
+        row = observed[name]
+        proof = row["facts"].get(check["observation"])
+        if (not isinstance(proof, dict) or proof.get("lane") != check["lane"]
+                or proof.get("marker") != check["marker"] or type(proof.get("executed")) is not int
+                or proof["executed"] < 1 or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("report_sha256", "")))):
+            raise ValueError(f"Scenario {name} lacks an executed receipt for its approved observation")
+        observed[name] = {**row, "criterion": check["criterion"], "files": check["files"],
+                          "revisions": expected["revisions"]}
     verification = expected.get("verification")
     if verification:
         if report.get("verification_binding") != expected["verification_binding"]:
@@ -100,8 +109,12 @@ def collision(controller, state, children, rules):
 
 def run(controller, state, trees, revisions, children, cfg):
     spec = cfg["evidence"]
-    scenarios = list(dict.fromkeys([*spec.get("scenarios", []), *state.get("requested_scenarios", [])]))
-    checks = state["contract"].get("candidate_checks", {}) if state["issue"].get("purifier") else {}
+    scoped = state["issue"].get("purifier")
+    checks = state["contract"].get("candidate_checks", {}) if scoped else {}
+    runners = controller.profile.get("candidate_runners", {})
+    stand_checks = {name: check for name, check in checks.items() if runners[check["runner"]].get("joint_lane")}
+    scenarios = list(stand_checks) if scoped else list(dict.fromkeys(
+        [*spec.get("scenarios", []), *state.get("requested_scenarios", [])]))
     expected = {"revisions": revisions, "contract": state["contract"]["revision"], "scenarios": scenarios}
     result = {"name": "integration", "revisions": {n: revisions[n] for n in children},
               "inputs": expected, "passed": False}
@@ -117,7 +130,20 @@ def run(controller, state, trees, revisions, children, cfg):
     failure = collision(controller, state, children, spec.get("unique_keys", []))
     if failure:
         return {**result, "failure": failure}
-    observed_checks = candidate_checks.run(controller, state, checks, trees, revisions)
+    if scoped:
+        expected["scenario_checks"] = {}
+        try:
+            for name, check in stand_checks.items():
+                marker = candidate_checks.marker(name, check)
+                expected["scenario_checks"][name] = {
+                    **check, "lane": runners[check["runner"]]["joint_lane"], "marker": marker,
+                    "files": candidate_checks.files(check, trees[check["repo"]], marker),
+                }
+        except ValueError as exc:
+            return {**result, "failure": {"kind": "evidence", "diagnostic": str(exc)}}
+    observed_checks = candidate_checks.run(controller, state,
+                                           {name: check for name, check in checks.items() if name not in stand_checks},
+                                           trees, revisions)
     if failures := [item for item in observed_checks.values() if not item["passed"]]:
         return {**result, "failure": {"kind": "evidence", "diagnostic": "Candidate check failed.", "checks": failures}}
     if checks:

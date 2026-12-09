@@ -131,6 +131,12 @@ def conclude(controller, state, claims):
         if defect:
             return decision, defect
     missing = [c for c in combined if c["decision"] == "missing"]
+    if state.get("issue", {}).get("purifier"):
+        repair = digest([state["contract"]["revision"], sorted((c["criterion"], c["fact"]) for c in missing)])
+        if missing and repair != state.get("planned_evidence_repair"):
+            state["planned_evidence_repair"] = repair
+            return "contract_defect", {"missing_verification": missing}
+        return "product_evidence_needed", missing
     optional = controller.profile["integration"]["evidence"].get("optional_scenarios", [])
     requested = state.setdefault("requested_scenarios", [])
     followups = [c["check"] for c in missing if c["check"] in optional and c["check"] not in requested]

@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path, PurePosixPath
 
 from .adapters import git
+from .contracts import digest
 from .jira_snapshot import sha256
 from .measure import measure
 from .privacy import worker_environment
@@ -21,13 +23,21 @@ def relative_path(name):
 
 def capability_errors(profile):
     errors = []
+    integration = profile.get("integration", {})
+    repositories = profile["repos"].keys() | profile.get("read_only", {}).keys()
     for name, cfg in profile.get("candidate_runners", {}).items():
-        argv = cfg.get("argv")
+        lane = cfg.get("joint_lane")
+        argv = cfg.get("argv") if lane is None else integration.get("argv")
         prefixes = cfg.get("paths")
+        repos = cfg.get("repos")
         if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
-                or argv.count("{test}") != 1 or argv[0] == "{test}" or not shutil.which(argv[0])
+                or not shutil.which(argv[0])
+                or (lane is None and (argv.count("{test}") != 1 or argv[0] == "{test}"))
+                or (lane is not None and (not isinstance(lane, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", lane)
+                                         or "argv" in cfg or integration.get("cwd") not in repositories))
                 or not isinstance(prefixes, list) or not prefixes or not all(relative_path(p) for p in prefixes)
-                or not cfg.get("repos") or not set(cfg["repos"]) <= profile["repos"].keys()
+                or not isinstance(repos, list) or not repos or not all(isinstance(repo, str) for repo in repos)
+                or not set(repos) <= profile["repos"].keys()
                 or type(cfg.get("create", False)) is not bool):
             errors.append(f"Candidate runner {name} has no usable command, authorized repositories or paths.")
     return errors
@@ -45,7 +55,8 @@ def plan_errors(controller, state, plan, *, tree=None):
     supplied = set()
     if state["kind"] == "product":
         scenario_only = {(clause["criterion"], fact) for clause in plan.get("clauses", [])
-                         for fact in clause["observations"] if clause.get("proof_types", {}).get(fact) == ["scenario"]}
+                         for fact in clause["observations"]
+                         if set(clause.get("proof_types", {}).get(fact, [])) == {"scenario"}}
         for clause in plan.get("clauses", []):
             if set(clause["observations"]) - clause.get("proof_types", {}).keys():
                 errors.append(f"Specify sufficient proof for every observation of {clause['criterion']}.")
@@ -57,11 +68,10 @@ def plan_errors(controller, state, plan, *, tree=None):
         binding = (check["criterion"], check["observation"])
         runner = runners.get(check["runner"], {})
         paths = [check["test"], *check.get("fixtures", [])]
-        if (name in profile.get("integration", {}).get("evidence", {}).get("scenarios", [])
-                or name in profile.get("integration", {}).get("evidence", {}).get("optional_scenarios", [])
-                or binding not in required or binding[0] not in assignments.get(repo, {}).get("criteria", [])
+        if (binding not in required or binding[0] not in assignments.get(repo, {}).get("criteria", [])
+                or (runner.get("joint_lane") and state["kind"] != "product")
                 or repo not in runner.get("repos", []) or len(set(paths)) != len(paths)):
-            errors.append(f"Candidate check {name} has invalid observation, name, runner or repository.")
+            errors.append(f"Candidate check {name} has an invalid observation, runner or repository.")
             continue
         if not all(relative_path(p) and any(PurePosixPath(p).is_relative_to(root) for root in runner["paths"])
                    for p in paths):
@@ -72,14 +82,28 @@ def plan_errors(controller, state, plan, *, tree=None):
                 bare, "--literal-pathspecs", "ls-tree", sha, "--", path) for path in paths):
             errors.append(f"Candidate check {name} needs a test or fixture on the base SHA or permission to create it.")
         supplied.add(binding)
-    configured_scenarios = profile.get("integration", {}).get("evidence", {}).get("scenarios")
-    if state["kind"] == "product" and configured_scenarios:
-        # The existing joint runner can observe these requirements. Product Review
-        # still requires the exact fact in a passing named receipt.
-        scenario_only.clear()
     for criterion, observation in sorted(scenario_only - supplied):
         errors.append(f"Select an authorized candidate check for {criterion}, observation {observation}.")
     return errors
+
+
+def marker(name, check):
+    return "DFCHK" + digest([name, check["criterion"], check["observation"]])[:20]
+
+
+def files(check, tree, case_marker=None):
+    root = Path(tree).resolve()
+    digests = {}
+    for path in [check["test"], *check.get("fixtures", [])]:
+        candidate = root / path
+        if (not relative_path(path) or not candidate.is_file() or candidate.resolve() != candidate
+                or not git(root, "--literal-pathspecs", "ls-files", "--", path)):
+            raise ValueError(f"Missing pinned test or fixture: {check['repo']}/{path}")
+        contents = candidate.read_bytes()
+        if path == check["test"] and case_marker and case_marker.encode() not in contents:
+            raise ValueError(f"{check['repo']}/{path} is missing the approved case marker {case_marker}")
+        digests[path] = sha256(contents)
+    return digests
 
 
 def run(controller, state, checks, trees, revisions):
@@ -88,17 +112,13 @@ def run(controller, state, checks, trees, revisions):
         repo = check["repo"]
         root = Path(trees[repo])
         runner = controller.profile["candidate_runners"][check["runner"]]
-        paths = [check["test"], *check.get("fixtures", [])]
         receipt = {"name": name, "criterion": check["criterion"], "passed": False, "revisions": revisions,
                    "runner": check["runner"], "test": check["test"], "facts": {}, "files": {}}
         receipts[name] = receipt
-        for path in paths:
-            candidate = root / path
-            if (not candidate.is_file() or candidate.resolve() != candidate or not git(
-                    root, "--literal-pathspecs", "ls-files", "--", path)):
-                receipt["diagnostic"] = f"Missing pinned test or fixture: {repo}/{path}"
-                break
-            receipt["files"][path] = sha256(candidate.read_bytes())
+        try:
+            receipt["files"] = files(check, root)
+        except ValueError as exc:
+            receipt["diagnostic"] = str(exc)
         else:
             argv = ["./" + check["test"] if arg == "{test}" else arg for arg in runner["argv"]]
             env = worker_environment(dict(os.environ, DEV_FACTORY_TREES=json.dumps({n: str(v) for n, v in trees.items()}),

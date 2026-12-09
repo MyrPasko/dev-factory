@@ -3,7 +3,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from devfactory import acceptance
 from devfactory.adapters import git
 from devfactory.cli import build
 from devfactory.fixture import make_fixture
@@ -31,6 +33,17 @@ Path(os.environ['DEV_FACTORY_REPORT']).write_text(json.dumps(dict(environment='f
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_v3_missing_evidence_goes_back_to_planning_without_old_optional_scenarios(self):
+        state = {"issue": {"purifier": True}, "checked": {"binding": "candidate"},
+                 "contract": {"revision": "plan", "clauses": [{"criterion": "R1", "observations": ["fact"]}]}}
+        claim = {"criterion": "R1", "fact": "fact", "decision": "missing", "check": "old-scenario"}
+        with patch.object(acceptance, "current", return_value=({}, "candidate")):
+            route, _ = acceptance.conclude(None, state, [claim])
+            self.assertEqual(route, "contract_defect")
+            route, _ = acceptance.conclude(None, state, [claim])
+            self.assertEqual(route, "product_evidence_needed")
+        self.assertNotIn("requested_scenarios", state)
+
     def test_server_facts_survive_a_request_for_the_specific_ui_observation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_fixture(tmp)
