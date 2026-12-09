@@ -751,6 +751,11 @@ class Controller:
                 sha = s["initial_git"][name]
                 sources[name] = (tree, sha)
             configured = self.role_configs.context(s["kind"], role, sources)
+        if s["kind"] == "repository" and s["repo"] == "accelerate-webapp" and role in MUTATORS:
+            configured["instruction"] += (
+                "\nFor new English translation keys, submit one add_locale_keys edit for public/locales/en-US.json "
+                "with entries containing key and value. The driver inserts the new keys in alphabetical order."
+            )
         if s.get("prepared_revision"):
             if s["issue"].get("purifier"):
                 configured["instruction"] += (
@@ -772,6 +777,14 @@ class Controller:
                 }
                 if "runner_instructions" in checks:
                     configured["verification"]["runner_instructions"] = checks["runner_instructions"]
+                if "browser_fixture" in checks and (
+                    s["kind"] == "product" or s["repo"] == "accelerate-webapp"
+                ):
+                    configured["verification"]["browser_fixture"] = checks["browser_fixture"]
+                    configured["instruction"] += (
+                        "\nImplement browser fixtures against verification.browser_fixture. "
+                        "The isolated stand supplies the manifest and credentials when the tests execute."
+                    )
                 configured["instruction"] += (
                     "\nDeclare complete assignment inputs, including empty artifact/verification dependencies where independent. "
                     "Plan evidence for each effective observation. Select candidate_checks for executable scenario proof. "

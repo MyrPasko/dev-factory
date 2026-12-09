@@ -86,9 +86,20 @@ class Delete(Model):
     op: Literal["delete"]
 
 
+class LocaleEntry(Model):
+    key: Annotated[str, StringConstraints(min_length=1)]
+    value: str
+
+
+class AddLocaleKeys(Model):
+    path: Literal["public/locales/en-US.json"]
+    entries: Annotated[list[LocaleEntry], Field(min_length=1)]
+    op: Literal["add_locale_keys"]
+
+
 class Changes(Model):
     verdict: Literal["complete"]
-    edits: list[Edit | Delete]
+    edits: list[Edit | Delete | AddLocaleKeys]
     evidence: Annotated[list[Text], Field(min_length=1)]
 
 
