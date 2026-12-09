@@ -82,6 +82,8 @@ Each planning invocation must produce its own required source read receipts. If 
 
 ## Prepared story input
 
+Candidate checks declare exact repository-relative test and fixture paths. Put test names and scenario descriptions in plan steps or evidence. When an older stand checkpoint contains a marked description appended to a test path, execution uses the file prefix and still verifies the original case marker in the tracked file.
+
 The CLI loads one `prepared/ISSUE.json`, `prepared/ISSUE.yaml` or
 `prepared/ISSUE.yml`. Use `start --prepared FILE` to select an explicit file.
 The installer requires a single file declared in the profile manifest. Legacy

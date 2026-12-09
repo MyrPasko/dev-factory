@@ -137,6 +137,7 @@ def run(controller, state, trees, revisions, children, cfg):
                 marker = candidate_checks.marker(name, check)
                 expected["scenario_checks"][name] = {
                     **check, "lane": runners[check["runner"]]["joint_lane"], "marker": marker,
+                    "test": candidate_checks.test_path(check, marker),
                     "files": candidate_checks.files(check, trees[check["repo"]], marker),
                 }
         except ValueError as exc:
