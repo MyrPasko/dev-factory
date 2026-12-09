@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from pydantic import TypeAdapter
 
-from . import preflight
+from . import candidate_checks, preflight
 from .contracts import Identifier
 from .prepared import PreparedStory, load_prepared, material_questions, prepared_path
 from .profile import read_profile
@@ -117,6 +117,9 @@ def doctor(root, deployment, issue, output=None, directory=None):
     sources, problems, checked_refs = {}, source_problems(story, figma_enabled=figma_enabled), {}
     if publication_problem:
         problems.insert(0, publication_problem)
+    if deployment.get("driver_version") == "v3":
+        problems.extend({"check": "candidate_runner", "status": "failed", "reason": "verification_feasibility",
+                         "detail": detail} for detail in candidate_checks.capability_errors(profile))
     if blockers := story.get("purifier_blockers"):
         problems.insert(0, {"check": "requirements", "status": "failed", "reason": "purifier_decision",
                             "blockers": blockers})
@@ -187,6 +190,8 @@ def doctor(root, deployment, issue, output=None, directory=None):
                   local_refs_checked=checked_refs, diagnostics=problems, start_checks=start, ready_to_start=ready,
                   assignment_checks=assignments,
                   integration_checks=joint, integration_dependencies_ready=all(p["passed"] for p in joint))
+    if deployment.get("driver_version") == "v3":
+        report["candidate_runners"] = list(profile.get("candidate_runners", {}))
     if output:
         report["diagnostic_file"] = str(output)
         record(output, report)

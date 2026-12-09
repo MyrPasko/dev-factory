@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from devfactory import cli, delegation
+from devfactory import cli, delegation, joint
 from devfactory.adapters import git
 from devfactory.contracts import digest
 from devfactory.fixture import ScriptedWorker, make_fixture
@@ -49,7 +49,8 @@ def summarize(cycle):
     return {"participants": list(cycle), "scores": list(cycle.values()), "count": len(cycle)}
 """)]
         if role == "test_writer" and request["assignments"][0]["repo"] == "api-tests":
-            for check in request["contract"]["candidate_checks"].values():
+            result = {**result, "edits": list(result["edits"])}
+            for name, check in request["contract"]["candidate_checks"].items():
                 test = """import json, os, runpy
 from pathlib import Path
 trees = json.loads(os.environ["DEV_FACTORY_TREES"])
@@ -63,6 +64,8 @@ api["remove_participant"](data["cycle"], "pat")
                     "ITEM-002": 'assert api["summarize"](data["cycle"]) == data["expected"]',
                 }
                 test += assertions[check["criterion"]] + "\n"
+                if marker := request["verification"]["case_markers"].get(name):
+                    test += f"print({marker!r})\n"
                 fixture = {"cycle": {"pat": 10, "sam": 20},
                            "expected": {"participants": ["sam"], "scores": [20], "count": 1}}
                 result["edits"] += [dict(path=check["test"], content=test),
@@ -230,6 +233,7 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         profile = self.fixture / "profile.json"
         config = json.loads(profile.read_text())
         config.pop("candidate_runners")
+        config["integration"]["evidence"]["scenarios"] = ["legacy-soft-delete"]
         profile.write_text(json.dumps(config))
         driver = cli.build(self.fixture, worker=self.controller.worker)
         self.mock.use("revision-2")
@@ -239,6 +243,82 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         self.assertEqual(result["reason"], "verification_feasibility")
         self.assertEqual(result["children"], {})
         self.assertTrue(result["detail"]["failures"])
+
+    def test_joint_verification_uses_the_replan_and_repairs_a_missing_fixture(self):
+        from argparse import Namespace
+        profile = self.fixture / "profile.json"
+        config = json.loads(profile.read_text())
+        config["candidate_runners"]["python"].pop("argv")
+        config["candidate_runners"]["python"]["joint_lane"] = "api"
+        config["integration"]["evidence"].update(
+            scenarios=["legacy-soft-delete"], optional_scenarios=["legacy-retry"], instructions="Require soft delete.")
+        config["integration"]["argv"] = [sys.executable, "-c", """import hashlib, json, os, subprocess, sys
+from pathlib import Path
+expected = json.loads(Path(os.environ["DEV_FACTORY_INPUT"]).read_text())
+assert "legacy-soft-delete" not in expected["scenarios"]
+assert set(expected["scenarios"]) == {"ITEM-001", "ITEM-002"}
+trees = json.loads(os.environ["DEV_FACTORY_TREES"])
+results = []
+for name, check in expected["scenario_checks"].items():
+    cwd = Path(trees[check["repo"]])
+    assert all(hashlib.sha256((cwd / path).read_bytes()).hexdigest() == sha for path, sha in check["files"].items())
+    env = dict(os.environ, DEV_FACTORY_CHECK_FIXTURES=json.dumps(check["fixtures"]))
+    data = subprocess.check_output([sys.executable, "-B", check["test"]], cwd=cwd, env=env)
+    assert data.decode().strip() == check["marker"]
+    results.append(dict(name=name, passed=True, facts={check["observation"]: {
+        "marker": check["marker"], "lane": check["lane"], "executed": 1,
+        "report_sha256": hashlib.sha256(data).hexdigest(),
+    }}))
+Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
+    "environment": "synthetic-python", "revisions": expected["revisions"],
+    "contract": expected["contract"], "scenarios": results,
+}))
+"""]
+        profile.write_text(json.dumps(config))
+        driver = cli.build(self.fixture, worker=self.controller.worker)
+        normal_worker = driver.worker.run
+        writes, planner_checks = [], []
+
+        def worker(role, request, checkout):
+            out = normal_worker(role, request, checkout)
+            if role == "planner" and request["scope"] == "product":
+                planner_checks.append(request["verification"])
+            if role == "test_writer" and request["assignments"][0]["repo"] == "api-tests":
+                writes.append(request["feedback"])
+                if len(writes) == 1:
+                    out["edits"] = [row for row in out["edits"] if row["path"].endswith(".py")]
+            return out
+
+        args = Namespace(product=True, id="scoped-joint", operation=None, prepared=None,
+                         directory=self.fixture, issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
+        self.mock.use("revision-2")
+        with patch.object(driver.worker, "run", side_effect=worker):
+            outcome = cli.v3_start(driver, args, time.time_ns(), self.mock)
+        self.assertEqual(outcome["status"], "done", outcome.get("detail"))
+        self.assertTrue(planner_checks)
+        self.assertNotIn("legacy-soft-delete", json.dumps(planner_checks))
+        self.assertNotIn("Require soft delete", json.dumps(planner_checks))
+        self.assertEqual(len(writes), 2)
+        self.assertIn("Missing pinned test or fixture", writes[-1]["planned_test_failures"]["ITEM-002"])
+        receipt = outcome["checked"]["evidence"]["scenarios"]["ITEM-002"]
+        self.assertEqual(receipt["criterion"], "ITEM-002")
+        candidate = outcome["local_delivery"]["candidates"]["api-tests"]
+        self.assertEqual(receipt["revisions"]["api-tests"], candidate["sha"])
+        self.assertEqual(git(candidate["git_dir"], "ls-tree", candidate["base"], "--", "scenarios"), "")
+
+    def test_planned_joint_scenario_needs_a_matching_execution_receipt(self):
+        check = {"criterion": "ITEM-002", "observation": "Exclude removed participants", "lane": "api",
+                 "marker": "DFCHK012345", "files": {"test.py": "a" * 64}}
+        expected = {"revisions": {"api": "b" * 40}, "contract": "contract", "scenarios": ["report"],
+                    "scenario_checks": {"report": check}}
+        proof = {"lane": "api", "marker": check["marker"], "executed": 1, "report_sha256": "c" * 64}
+        for change in ({"lane": "browser"}, {"marker": "legacy"}, {"executed": 0}):
+            with self.subTest(change=change):
+                row = {"name": "report", "passed": True, "facts": {check["observation"]: {**proof, **change}}}
+                report = {"environment": "synthetic", "contract": "contract", "revisions": expected["revisions"],
+                          "scenarios": [row]}
+                with self.assertRaisesRegex(ValueError, "lacks an executed receipt"):
+                    joint.accept_report(report, expected, {}, self.root)
 
     def test_concurrent_launch_reuses_one_dispatch_and_deliberate_launch_is_distinct(self):
         from argparse import Namespace

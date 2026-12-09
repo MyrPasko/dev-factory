@@ -656,7 +656,7 @@ class Controller:
                 self._role(s, node)
             elif node == "apply":
                 self._apply(s)
-            elif node == "unit":
+            elif node == "unit" and self._ensure_planned_test_files(s):
                 check = self._check_repo(s)
                 if check["passed"] and s["issue"].get("purifier") and not s["parent"]:
                     repo = s["repo"]
@@ -711,6 +711,35 @@ class Controller:
                 session["closed"] = True
         self.store.event(s, node, s.get("reason") or s["next"], f"checkpoint/{s['id']}/{node}")
 
+    def _ensure_planned_test_files(self, state):
+        if not state["issue"].get("purifier"):
+            return True
+        contract = state["contract"] if state["parent"] else state["plan"]
+        checks = {name: check for name, check in (contract or {}).get("candidate_checks", {}).items()
+                  if check["repo"] == state["repo"]}
+        if not checks:
+            return True
+        failures = {}
+        with self._repo(state).checkout(state["sha"]) as tree:
+            for name, check in checks.items():
+                runner = self.profile["candidate_runners"][check["runner"]]
+                marker = candidate_checks.marker(name, check) if runner.get("joint_lane") else None
+                try:
+                    candidate_checks.files(check, tree, marker)
+                except ValueError as exc:
+                    failures[name] = str(exc)
+        if not failures:
+            state.pop("planned_test_repair", None)
+            return True
+        state["feedback"] = {"planned_test_failures": failures}
+        repair = digest([contract["revision"], failures])
+        if state.get("planned_test_repair") == repair:
+            pause(state, "candidate_evidence", "test_writer", state["feedback"])
+        else:
+            state["planned_test_repair"] = repair
+            move(state, "test_writer")
+        return False
+
     def _request(self, s, role, schema):
         context = {a["repo"]: self.context.select(role, a["repo"], a) for a in s["assignments"]}
         configured = dict(instruction=ROLES[role], context=context, **packaged_models()[s["kind"], role])
@@ -732,27 +761,37 @@ class Controller:
             else:
                 configured["instruction"] += "\n\n" + ROLE_INSTRUCTION
             checks = self.profile.get("integration", {}).get("evidence", {})
-            configured["verification"] = {k: checks[k] for k in ("scenarios", "optional_scenarios", "instructions")
-                                          if k in checks}
-            governed = verification.scenarios(s["issue"])
-            if governed:
-                configured["verification"]["scenarios"] = [name for name in checks.get("scenarios", [])
-                                                             if governed.get(name, {}).get("disposition") != "deferred"]
-                configured["verification"]["contract"] = s["issue"]["verification"]
             if s["issue"].get("purifier"):
-                configured["verification"]["candidate_runners"] = {
-                    name: {key: runner[key] for key in ("repos", "paths", "create") if key in runner}
-                    for name, runner in self.profile.get("candidate_runners", {}).items()}
+                runners = self.profile.get("candidate_runners", {})
+                planned = (s.get("contract") or s.get("plan") or {}).get("candidate_checks", {})
+                configured["verification"] = {
+                    "candidate_runners": {name: {key: runner[key] for key in ("repos", "paths", "create", "joint_lane")
+                                                  if key in runner} for name, runner in runners.items()},
+                    "case_markers": {name: candidate_checks.marker(name, check) for name, check in planned.items()
+                                     if runners.get(check["runner"], {}).get("joint_lane")},
+                }
+                if "runner_instructions" in checks:
+                    configured["verification"]["runner_instructions"] = checks["runner_instructions"]
                 configured["instruction"] += (
                     "\nDeclare complete assignment inputs, including empty artifact/verification dependencies where independent. "
-                    "Plan named evidence for each observation and use authorized candidate_runners for scenario proof. "
-                    "Implement any approved test and fixtures that are absent, within the runner's authorized paths."
+                    "Plan evidence for each effective observation. Select candidate_checks for executable scenario proof. "
+                    "Use a runner with a joint_lane for behavior that requires the isolated integration stand. "
+                    "Reuse a suitable test or implement the approved test and fixtures within the runner's authorized paths. "
+                    "For every stand check, put the generated case_markers value in the executing test's display name or title."
                 )
-            clauses = (s.get("contract") or s.get("plan") or {}).get("clauses", [])
-            if checks.get("observation_marker_prefix") and clauses:
-                configured["verification"]["observation_markers"] = joint.observation_markers(
-                    checks["observation_marker_prefix"], clauses,
-                    {(v["criterion"], v["observation"]) for v in governed.values()})
+            else:
+                configured["verification"] = {k: checks[k] for k in ("scenarios", "optional_scenarios", "instructions")
+                                              if k in checks}
+                governed = verification.scenarios(s["issue"])
+                if governed:
+                    configured["verification"]["scenarios"] = [name for name in checks.get("scenarios", [])
+                                                                 if governed.get(name, {}).get("disposition") != "deferred"]
+                    configured["verification"]["contract"] = s["issue"]["verification"]
+                clauses = (s.get("contract") or s.get("plan") or {}).get("clauses", [])
+                if checks.get("observation_marker_prefix") and clauses:
+                    configured["verification"]["observation_markers"] = joint.observation_markers(
+                        checks["observation_marker_prefix"], clauses,
+                        {(v["criterion"], v["observation"]) for v in governed.values()})
         return dict(
             role=role,
             **configured,
@@ -803,7 +842,8 @@ class Controller:
             pause(s, "verification_feasibility", role, {"failures": failures})
             return
         if (role == "planner" and s["issue"].get("purifier") and s["kind"] == "repository" and not s["parent"]
-                and not any(s["repo"] in config["repos"] for config in self.profile.get("candidate_runners", {}).values())):
+                and not any(s["repo"] in config["repos"] and not config.get("joint_lane")
+                            for config in self.profile.get("candidate_runners", {}).values())):
             pause(s, "verification_feasibility", role, {"failures": ["Configure an authorized candidate runner for this repository."]})
             return
         if shared and role == "planner" and not self._verify_feasibility(s):
@@ -891,8 +931,7 @@ class Controller:
                             s["plan"], s["issue"], sources, cwd, s.get("contract"))
                         runner_errors = candidate_checks.plan_errors(
                             self, s, s["plan"], tree=lambda repo: (cwd / repo, sources[repo]["sha"]))
-                        if (runner_errors and s["issue"].get("purifier") and not self.profile.get("candidate_runners")
-                                and not self.profile.get("integration", {}).get("evidence", {}).get("scenarios")):
+                        if runner_errors and s["issue"].get("purifier") and not self.profile.get("candidate_runners"):
                             pause(s, "verification_feasibility", role, {"failures": runner_errors})
                             return
                         request["plan_diagnostics"] += runner_errors
@@ -1208,6 +1247,8 @@ class Controller:
         s["assignment_index"] += 1
 
     def _verify_feasibility(self, state, *, delegation=False):
+        if state["issue"].get("purifier"):
+            return True
         policies = self.profile.get("integration", {}).get("evidence", {}).get("scenario_policies")
         if not policies and not state["issue"].get("verification"):
             return True

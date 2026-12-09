@@ -60,15 +60,27 @@ On macOS the driver submits a native notification. A profile can set
 receiver gets the notice as JSON on standard input and signals acceptance by
 exiting successfully.
 
-A v3 profile can declare `candidate_runners` keyed by runner name. Each
-runner declares authorized `repos`, allowed repository-relative `paths`,
-a fixed command array `argv` containing one `{test}` argument, and explicit
-`create: true` when the test and its fixture may be added after capture. The
-plan binds the check to a requirement observation and named candidate paths.
-The command receives the pinned trees, candidate SHAs and fixture paths
-through the `DEV_FACTORY_TREES`, `DEV_FACTORY_CANDIDATE_SHAS` and
-`DEV_FACTORY_CHECK_FIXTURES` JSON environment values. The joint gate and
-Product Review consume the resulting revision-bound evidence.
+A v3 profile declares authorized runner capabilities in `candidate_runners`.
+The approved plan selects checks for the effective requirements, including
+requirements replaced by an adopted replan. The Test Writer reuses or
+creates the selected tests and fixtures. Each runner declares authorized
+`repos`, allowed repository-relative `paths` and optional `create: true`
+when the test and fixture can be added after Git capture.
+
+- A direct runner declares a fixed `argv` containing one `{test}` argument.
+  The command receives JSON values for `DEV_FACTORY_TREES`,
+  `DEV_FACTORY_CANDIDATE_SHAS` and `DEV_FACTORY_CHECK_FIXTURES`.
+- A stand-backed runner declares a `joint_lane` served by the fixed
+  `integration.argv`. The joint manifest's `scenario_checks` binds each
+  approved case marker, observation and lane to its test and fixture digests.
+  Select those cases in the isolated stand. For each matching observation,
+  provide a passing scenario receipt with a fact containing `lane`, `marker`,
+  `executed` and `report_sha256`. The Test Writer receives the case markers
+  and includes them in the executing test titles.
+
+The joint gate and Product Review validate the resulting evidence on the
+exact candidate revisions. The static `integration.evidence.scenarios` list
+and its instructions belong to the prepared-story v2 workflow.
 
 ## Prepared-story v2
 
