@@ -910,6 +910,8 @@ class Controller:
                 ).rstrip("\0").split("\0") if request["candidate"] != s["base"] else []
                 if role in MUTATORS and (s["targets"] or s.get("rejected_path")):
                     paths = set(filter(None, [*request["changed_paths"], s.get("rejected_path")]))
+                    if s["repo"] == "accelerate-webapp":
+                        paths.discard("public/locales/en-US.json")
                     request["baseline_files"] = repo.baseline_text(s["base"], sorted(paths))
             else:
                 import tempfile
