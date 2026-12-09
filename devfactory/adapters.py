@@ -174,7 +174,8 @@ class GitRepo:
                 else:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(edit.content.encode())
-                git(path, "--literal-pathspecs", "add", "--", edit.path)
+                stage_options = ("--update",) if edit.path in index else ()
+                git(path, "--literal-pathspecs", "add", *stage_options, "--", edit.path)
             if not git(path, "diff", "--cached", "--name-only"):
                 return base
             git(
