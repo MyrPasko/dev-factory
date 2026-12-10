@@ -56,6 +56,7 @@ demo records synthetic timings and resource usage.
 
 | Task | Start here |
 | --- | --- |
+| Supervise a live run, recover technical stops and reinstall the operator skill | [Dev Factory operator](docs/devfactory-operator.md) |
 | Install a versioned driver in Local Dev, open a Claude Code session and inspect a single pilot | [Local Dev operator commands](docs/local-dev.md) |
 | Follow a live product or repository run in the browser | [Browser monitor](docs/browser-monitor.md) |
 | Understand the implemented graph, run checks or assess pilot readiness | [Skeleton and verification](docs/skeleton.md) |
