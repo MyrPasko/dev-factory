@@ -169,7 +169,7 @@ def run(controller, state, trees, revisions, children, cfg):
             try:
                 if measured["exit"]:
                     failure = json.loads(report.read_text()).get("failure", {}) if report.is_file() else {}
-                    if failure.get("kind") not in ("repository", "environment") or (
+                    if failure.get("kind") not in ("repository", "environment", "evidence") or (
                             failure.get("kind") == "repository" and failure.get("repo") not in children):
                         failure = {"kind": "unknown"}
                     result["failure"] = {**failure, "diagnostic": failure.get("diagnostic") or measured["diagnostic"]}
