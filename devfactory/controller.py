@@ -895,6 +895,8 @@ class Controller:
         repository_timeout = None
         if s["kind"] == "product" and role in evidence.PLANNING_ROLES:
             request["timeout_seconds"] = 3600
+        elif product_review:
+            request["timeout_seconds"] = 1800
         elif s["kind"] == "repository":
             repository_timeout = 3600 if role in {"plan_evaluator", "requirements", "executor"} else 1800
         staged_evidence = {}

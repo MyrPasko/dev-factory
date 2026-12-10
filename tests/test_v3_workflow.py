@@ -230,8 +230,15 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         calls = dict(product=True, id="review-v3", operation=None, prepared=None,
                      directory=self.fixture, issue="DEMO-42", repo=None, foreground=True, reuse_from=None)
         from argparse import Namespace
-        outcome = cli.v3_start(self.controller, Namespace(**calls), time.time_ns(), self.mock)
+        with patch.object(self.controller.worker, "run", wraps=self.controller.worker.run) as worker:
+            outcome = cli.v3_start(self.controller, Namespace(**calls), time.time_ns(), self.mock)
         self.assertEqual(outcome["status"], "done", outcome.get("detail") or outcome.get("feedback"))
+        review_timeouts = [
+            request.get("timeout_seconds")
+            for role, request, _ in (call.args for call in worker.call_args_list)
+            if role == "reviewer" and request["scope"] == "product"
+        ]
+        self.assertEqual(review_timeouts, [1800])
         check = outcome["checked"]
         receipt = check["evidence"]["scenarios"]["ITEM-002"]
         candidate = outcome["local_delivery"]["candidates"]["api-tests"]
