@@ -19,6 +19,11 @@ mode = Path(sys.argv[1]).read_text().strip()
 if mode in ('feed','file','platform'):
     report.write_text(json.dumps({'failure':{'kind':'environment','diagnostic': mode}}))
     sys.exit(1)
+if mode == "missing-case":
+    report.write_text(json.dumps({
+        "failure": {"kind": "evidence", "diagnostic": "Required scenario report is missing."}
+    }))
+    sys.exit(2)
 revisions = dict(expected["revisions"])
 service = (trees["api"]/"service.py").read_bytes()
 package = revisions["api"].encode() + service
@@ -82,12 +87,16 @@ class JointTests(unittest.TestCase):
             self.assertEqual(state["reason"], "integration_environment", state.get("detail"))
             self.assertEqual(state["joint_history"][0]["failure"]["repo"], "auth")
             initial = {n: c.status(child)["sha"] for n, child in state["children"].items()}
-            for mode, reason in (("file","environment"),("platform","environment"),("sha","evidence"),("package","evidence")):
+            for mode, reason in (
+                ("file", "environment"), ("platform", "environment"), ("sha", "evidence"),
+                ("package", "evidence"), ("missing-case", "evidence"),
+            ):
                 marker.write_text(mode)
                 state = c.resume("joint")
                 self.assertEqual(state["reason"], "integration_"+reason)
                 self.assertFalse(state["publications"])
                 self.assertEqual(state["checked"]["revisions"], initial)
+            self.assertEqual(state["checked"]["failure"]["diagnostic"], "Required scenario report is missing.")
             marker.write_text("pass")
             state = c.resume("joint")
             self.assertEqual(state["status"], "done", state.get("detail"))
