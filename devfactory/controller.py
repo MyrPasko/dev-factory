@@ -893,10 +893,8 @@ class Controller:
         session = self._session(s, role, review_identity)
         product_planner = s["kind"] == "product" and role == "planner"
         repository_timeout = None
-        if s["kind"] == "product" and role in evidence.PLANNING_ROLES:
+        if s["kind"] == "product" and (role in evidence.PLANNING_ROLES or product_review):
             request["timeout_seconds"] = 3600
-        elif product_review:
-            request["timeout_seconds"] = 1800
         elif s["kind"] == "repository":
             repository_timeout = 3600 if role in {"plan_evaluator", "requirements", "executor"} else 1800
         staged_evidence = {}

@@ -238,7 +238,7 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
             for role, request, _ in (call.args for call in worker.call_args_list)
             if role == "reviewer" and request["scope"] == "product"
         ]
-        self.assertEqual(review_timeouts, [1800])
+        self.assertEqual(review_timeouts, [3600])
         check = outcome["checked"]
         receipt = check["evidence"]["scenarios"]["ITEM-002"]
         candidate = outcome["local_delivery"]["candidates"]["api-tests"]
