@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dev Factory monitor</title>
+  <link rel="stylesheet" href="monitor.css">
+  <script type="module" src="monitor.js"></script>
+</head>
+<body>
+  <header class="heading">
+    <div class="identity">
+      <div class="mark" aria-hidden="true">DF</div>
+      <div><h1>Dev Factory</h1><p id="identity">Connecting to run…</p></div>
+    </div>
+    <div class="controls">
+      <label>Theme <select id="theme"><option value="green">Deep green</option><option value="ocean">Dark ocean</option><option value="graphite">Graphite black</option></select></label>
+      <label>Accent <select id="accent"><option value="mint">Mint</option><option value="blue">Ice blue</option><option value="violet">Violet</option></select></label>
+    </div>
+  </header>
+  <div id="status" role="status"><strong>CONNECTING</strong><span>Waiting for the local monitor</span></div>
+  <main>
+    <div class="toolbar">
+      <div class="controls" role="group" aria-label="Graph direction">
+        <button type="button" data-direction="LR" aria-pressed="true">Left → right</button>
+        <button type="button" data-direction="TB" aria-pressed="false">Top ↓ bottom</button>
+      </div>
+      <div class="controls" role="group" aria-label="Graph view">
+        <button type="button" id="active">Focus active</button>
+        <button type="button" id="out" aria-label="Zoom out">−</button>
+        <output id="scale" aria-label="Graph scale">100%</output>
+        <button type="button" id="in" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit</button>
+      </div>
+    </div>
+    <div id="viewport" role="group" tabindex="0" aria-label="Live workflow and repository graphs" aria-describedby="gesture">
+      <div id="scroll-area">
+        <div id="world"><svg id="edges" aria-label="Workflow transitions"></svg><div id="nodes"></div></div>
+      </div>
+    </div>
+    <div class="legend">
+      <span data-tone="active">● Active</span><span data-tone="done">✓ Done</span>
+      <span data-tone="wait">◇ Waiting</span><span data-tone="return">↶ Return path</span>
+      <span data-tone="paused">Ⅱ Paused</span><span data-tone="alarm">! Failed</span>
+      <span id="gesture">Scroll to pan · Shift + scroll sideways · Ctrl + scroll to zoom</span>
+    </div>
+    <section class="inspector" aria-label="Run evidence">
+      <div class="inspector-header"><h2 id="detail-title">Run processes</h2><button id="all" type="button">All processes</button></div>
+      <p id="detail-note" hidden></p>
+      <ul id="processes"></ul>
+    </section>
+  </main>
+</body>
+</html>
