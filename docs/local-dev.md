@@ -1,5 +1,7 @@
 # Start a product run from Local Dev
 
+For live supervision, recovery and handoff, use the [Dev Factory operator guide](devfactory-operator.md).
+
 ## Jira-backed v3
 
 Install a committed release and a private checksummed v3 profile:
