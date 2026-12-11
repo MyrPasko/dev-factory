@@ -13,18 +13,19 @@ from pydantic import ValidationError
 
 from . import jira_snapshot, purifier_wire as wire
 from .contracts import digest
-from .requirements_sources import _StrictYAML
+from .requirements_sources import _StrictYAML, story_figma_targets
 from .services import JiraCloud, JiraTransport
 
 
 class PublicationError(ValueError):
-    def __init__(self, reason, detail):
-        self.reason, self.detail = reason, detail
+    def __init__(
+        self, reason, detail, *, next_action="Verify the Jira publication or ask Purifier to publish a corrected revision."
+    ):
+        self.reason, self.detail, self.next_action = reason, detail, next_action
         super().__init__(detail)
 
     def diagnostic(self):
-        return {"reason": self.reason, "detail": self.detail,
-                "next_action": "Verify the Jira publication or ask Purifier to publish a corrected revision."}
+        return {"reason": self.reason, "detail": self.detail, "next_action": self.next_action}
 
 
 def require(condition, detail, reason="invalid_publication"):
@@ -517,6 +518,8 @@ def effective_issue(record, analysis, replan, kind, attachments, metadata, analy
                  requirements=requirements, criteria=criteria, decisions=answers, answers=answers, questions=[], resolves=[],
                  findings=findings, requirement_sources=sources, purifier=package,
                  purifier_blockers=blockers, replan_dispositions=dispositions)
+    if targets := story_figma_targets(key, documents):
+        issue["figma_preflight_targets"] = targets
     issue["fingerprint"] = digest(issue)
     # The publication already pins the digest of each derived document.
     package["source_documents"] = source_documents

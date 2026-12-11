@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from devfactory import candidate_checks, cli, delegation, jira_snapshot, joint
+from devfactory import candidate_checks, cli, delegation, jira_snapshot, joint, operator, preflight
 from devfactory.adapters import git
 from devfactory.contracts import digest
 from devfactory.fixture import ScriptedWorker, make_fixture
@@ -247,6 +247,68 @@ Path(os.environ["DEV_FACTORY_REPORT"]).write_text(json.dumps({
         self.assertEqual(git(candidate["git_dir"], "ls-tree", candidate["base"], "--", "scenarios"), "")
         self.assertEqual(outcome["replan_report"][0]["label"], "Replaced by replan")
         self.assertEqual(outcome["replan_report"][1]["label"], "Outside the scope of this run")
+
+    def test_figma_story_links_require_preflight_before_dispatch(self):
+        from argparse import Namespace
+        from devfactory.purifier import PublicationError
+
+        self.mock.use("revision-4")
+        url = "https://www.figma.com/design/GuardFixture/Report?node-id=14-22"
+        description = self.mock.story["fields"]["description"]
+        description["content"].append({"type": "paragraph", "content": [
+            {"type": "text", "text": "Report design",
+             "marks": [{"type": "link", "attrs": {"href": url}}]},
+        ]})
+
+        def refresh(analysis, _):
+            snap = analysis["source_snapshot"]
+            ref = "DEMO-42/field/description"
+            documents = jira_snapshot.documents(self.mock.story, self.mock.epic, self.mock.original_comments,
+                                                 snap["selection"])
+            for source in snap["sources"]:
+                if source["id"] == ref:
+                    source["digest"] = jira_snapshot.json_digest(json.loads(documents[ref]))
+            snap["digest"] = jira_snapshot.json_digest(snap["sources"])
+
+        self.mock.rewrite_package(refresh)
+        issue = cli.publication(self.controller.profile, "DEMO-42", transport=self.mock)
+        target = next(iter(issue["figma_preflight_targets"].values()))
+        self.assertEqual(target, {"file_key": "GuardFixture", "node_id": "14:22",
+                                  "reference": "DEMO-42/field/description"})
+        self.assertEqual(preflight.figma_checks(self.controller.profile, issue)[0]["reason"],
+                         "figma_mcp_not_authorized")
+        deployment = {"driver_version": "v3", "release": "driver", "profile": "fixture"}
+        with patch.object(operator, "bound_profile", return_value=(self.fixture, None)), \
+                patch.object(cli, "publication", return_value=issue), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(operator.doctor(self.root, deployment, "DEMO-42"), 2)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["ready_to_start"])
+        self.assertIn("figma_mcp_not_authorized", [row.get("reason") for row in report["diagnostics"]])
+
+        args = Namespace(product=True, id="figma-guard", operation=None, prepared=None,
+                         directory=self.fixture, issue="DEMO-42", repo=None, foreground=False, reuse_from=None)
+        self.controller.profile["requirements_sources"] = {"figma_mcp": True}
+        denied = dict.fromkeys(issue["figma_preflight_targets"], "figma_auth_required")
+        with patch.object(self.controller.worker, "probe_figma", create=True, return_value=denied) as probe, \
+                patch.object(cli, "spawn") as spawn:
+            with self.assertRaises(PublicationError) as error:
+                cli.v3_start(self.controller, args, time.time_ns(), self.mock)
+            self.assertEqual(error.exception.reason, "figma_preflight_failed")
+            self.assertIn("claude mcp login figma", error.exception.diagnostic()["next_action"])
+            self.assertIsNone(self.controller.store.preparation(args.id))
+            spawn.assert_not_called()
+            probe.assert_called_once_with(issue["figma_preflight_targets"])
+            probe.return_value = {}
+            result = cli.v3_start(self.controller, args, time.time_ns(), self.mock)
+            self.assertEqual(result["status"], "preparing")
+            spawn.assert_called_once()
+            probe.return_value = denied
+            previous = self.controller.status(args.id)
+            with self.assertRaises(PublicationError):
+                cli.v3_resume(self.controller, Namespace(run=args.id, prepared=None, directory=self.fixture),
+                              self.mock)
+            self.assertEqual(self.controller.status(args.id), previous)
+            self.assertEqual(spawn.call_count, 1)
 
     def test_missing_runner_pauses_before_repository_dispatch(self):
         from argparse import Namespace

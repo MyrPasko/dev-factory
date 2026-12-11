@@ -10,7 +10,7 @@ from pydantic import TypeAdapter
 from .contracts import Identifier, digest
 from .prepared import PreparedStory, authorized_assignments, load_prepared
 from .requirements_sources import prepared_path
-from .preflight import check as preflight_check, install
+from .preflight import check as preflight_check, figma_checks, install
 from .profile import read_profile
 from .monitor import drive_owned, monitor, spawn
 from pathlib import Path
@@ -101,6 +101,16 @@ def remember_publication(controller, issue):
             registry.close_thread()
 
 
+def require_figma_access(controller, issue):
+    failed = [row for row in figma_checks(controller.profile, issue, controller.worker) if row["status"] == "failed"]
+    if failed:
+        detail = " ".join(
+            f"{row['source']} at node {row['node_id'] or 'unknown'}: {row['reason']}. {row['next_action']}"
+            for row in failed
+        )
+        raise PublicationError("figma_preflight_failed", detail, next_action=failed[0]["next_action"])
+
+
 def v3_start(controller, args, requested, transport):
     key = args.issue
     run = args.id or ("launch-" + hashlib.sha256(f"{key}/{args.operation}".encode()).hexdigest()[:40]
@@ -122,6 +132,7 @@ def v3_start(controller, args, requested, transport):
                     state = controller.start_input(run, key, selected, product=args.product,
                                                    reuse_from=args.reuse_from, verified_issue=issue)
                     if not issue["purifier_blockers"]:
+                        require_figma_access(controller, issue)
                         from .operator import start_context
                         environment, context = start_context(args.directory, controller.profile)
                         context.update(kind=state["kind"], assignments=state["assignments"])
@@ -176,6 +187,8 @@ def v3_resume(controller, args, transport):
             if state["parent"]:
                 raise PublicationError("invalid_arguments", "Resume through the product run.")
             issue = publication(controller.profile, state["key"], state["issue"]["purifier"], transport)
+            if state["status"] not in ("done", "ready", "frozen") and not issue["purifier_blockers"]:
+                require_figma_access(controller, issue)
             remember_publication(controller, issue)
             restarting = (state["status"] not in ("done", "ready", "frozen") and adopt(controller, state, issue))
             if restarting:

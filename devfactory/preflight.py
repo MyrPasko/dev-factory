@@ -14,6 +14,44 @@ from .roles import RoleConfigs
 from .snapshot import bare_path
 
 
+def figma_checks(profile, issue, worker=None):
+    """Report whether the Figma links in the verified Jira story are readable."""
+    targets = issue.get("figma_preflight_targets", {})
+    if not targets:
+        return []
+    actions = {
+        "figma_link_invalid": "Replace the malformed link in Jira with a Figma frame link and refresh the Purifier publication.",
+        "figma_mcp_not_authorized": "Enable Figma MCP in the approved Local Dev profile, then run doctor.",
+        "figma_auth_required": "Run claude mcp login figma on the driver host, authorize the account, then run doctor.",
+        "figma_connection_unavailable": "Restore connectivity to the official Figma MCP endpoint, then run doctor.",
+        "figma_probe_unavailable": (
+            "Run claude auth status on the driver host and restore Claude Code access if needed, then run doctor."
+        ),
+        "figma_source_not_verified": "Verify that the authorized Figma account can open the linked frame, then run doctor.",
+    }
+    failures = {identity: "figma_link_invalid" for identity, target in targets.items() if not target["node_id"]}
+    valid = {identity: target for identity, target in targets.items() if identity not in failures}
+    if valid:
+        if profile.get("requirements_sources", {}).get("figma_mcp") is not True:
+            failures.update(dict.fromkeys(valid, "figma_mcp_not_authorized"))
+        else:
+            config = profile.get("worker", {})
+            if worker is None and config.get("kind") == "claude":
+                from .workers import ClaudeWorker
+                worker = ClaudeWorker(config.get("executable", "claude"))
+            probe = getattr(worker, "probe_figma", None)
+            failures.update(probe(valid) if probe else dict.fromkeys(valid, "figma_probe_unavailable"))
+    rows = []
+    for identity, target in targets.items():
+        row = {"check": "figma_access", "source": target["reference"], "node_id": target["node_id"]}
+        if reason := failures.get(identity):
+            row.update(status="failed", reason=reason, next_action=actions[reason])
+        else:
+            row.update(status="passed")
+        rows.append(row)
+    return rows
+
+
 def asset(root, name):
     path = (root / name).resolve()
     if Path(name).is_absolute() or not path.is_relative_to(root.resolve()):

@@ -35,6 +35,16 @@ effective requirements. The Product Planner and Product Plan Evaluator
 receive readable, revision-bound copies of those sources and their Jira
 references. The driver checks the source digest before staging each copy.
 
+For Figma design links in the verified Jira story fields, `doctor`, `start`
+and an eligible `resume` require a successful read-only metadata result for
+each linked node before dispatch. The check applies even when the publication
+does not list the link as a requirement source. An unavailable link or
+inaccessible node gives the operator a blocking diagnostic and the next
+action. Enable `requirements_sources.figma_mcp` in the approved profile and
+run `claude mcp login figma` on the driver host when authentication is required.
+The accessibility check is separate from verifying the exact design revision
+and from validating the rendered UI.
+
 The explicit skill installer registers the absolute driver path in the personal
 Claude configuration and copies the reviewed [skill source](../integrations/claude/SKILL.md).
 Use `--claude-config` for an isolated configuration. Use `--local-dev` instead

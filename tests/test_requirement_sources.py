@@ -6,6 +6,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -206,6 +207,28 @@ class RequirementSourcesTests(unittest.TestCase):
 
 
 class HeadlessEvidenceTransportTests(unittest.TestCase):
+    def test_figma_preflight_requires_a_tool_result_for_the_exact_node(self):
+        targets = {"frame": {"file_key": "Fixture", "node_id": "14:22"}}
+        worker = ClaudeWorker()
+
+        def run(observed_node, error=False, server="connected"):
+            def invoke(args, payload, cwd, timeout, tools, mode, *, observer):
+                self.assertIn("--no-session-persistence", args)
+                self.assertEqual(args[args.index("--allowedTools") + 1], FIGMA_TOOLS[0])
+                observer({"type": "system", "subtype": "init",
+                          "mcp_servers": [{"name": "figma", "status": server}]})
+                observer({"type": "tool_use", "name": FIGMA_TOOLS[0], "id": "tool1",
+                          "input": {"fileKey": "Fixture", "nodeId": observed_node}})
+                observer({"type": "tool_result", "tool_use_id": "tool1",
+                          "content": [{"type": "text", "text": "node metadata"}], "is_error": error})
+                return 0, {"subtype": "success", "structured_output": {"response": {"verdict": "checked"}}}, False
+            with patch("devfactory.workers.invoke", side_effect=invoke):
+                return worker.probe_figma(targets)
+
+        self.assertEqual(run("14-22"), {})
+        self.assertEqual(run("14:23"), {"frame": "figma_source_not_verified"})
+        self.assertEqual(run("14:22", error=True, server="needs-auth"), {"frame": "figma_auth_required"})
+
     def test_product_roles_require_observed_reads_and_exact_figma_version(self):
         with tempfile.TemporaryDirectory() as temp:
             cwd = Path(temp)

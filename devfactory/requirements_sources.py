@@ -3,18 +3,47 @@
 import base64
 import hashlib
 import json
+import re
 import tempfile
+from html import unescape
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 from pydantic import Field, StringConstraints, model_validator
 
-from .contracts import Identifier, Model, Question, Text
+from .contracts import Identifier, Model, Question, Text, digest
 
 FIGMA_SERVER = "https://mcp.figma.com/mcp"
 FIGMA_TOOLS = tuple("mcp__figma__" + name for name in ("get_metadata", "get_design_context", "get_screenshot"))
 PLANNING_ROLES = ("planner", "plan_evaluator")
+
+_FIGMA_LINK = re.compile(
+    r'https?://(?:www\.)?figma\.com/(?:design|file|proto|board)/[A-Za-z0-9]+[^\s"<>\\]*',
+    re.IGNORECASE,
+)
+_FIGMA_NODE = re.compile(r"[A-Za-z0-9:;_-]+\Z")
+
+
+def story_figma_targets(issue, documents):
+    targets = {}
+    for reference, document in (documents or {}).items():
+        if not reference.startswith(f"{issue}/field/"):
+            continue
+        for match in _FIGMA_LINK.finditer(unescape(document.decode())):
+            url = urlsplit(match.group().rstrip("]).,"))
+            file_key = url.path.split("/")[2]
+            query = parse_qs(url.query, keep_blank_values=True)
+            node = query.get("node-id", query.get("starting-point-node-id", ["0:0"]))[0]
+            if not re.fullmatch(r"[A-Za-z0-9]+", file_key) or not _FIGMA_NODE.fullmatch(node):
+                node = ""
+            else:
+                node = node.replace("-", ":")
+            identity = "figma-" + digest([file_key, node])[:20]
+            targets.setdefault(identity, {"file_key": file_key, "node_id": node, "reference": reference})
+    return targets
+
 SOURCE_ACTION = "Restore the pinned source or supply a new prepared revision from Purifier."
 SOURCE_INSTRUCTION = (
     "Independently inspect the revision-bound requirement sources listed in requirement_evidence. "
@@ -344,8 +373,9 @@ def unavailable(evidence, inspected):
 class EvidenceAccess:
     """Confirm reads correlated with successful tool results without persisting payloads."""
 
-    def __init__(self, evidence, cwd):
+    def __init__(self, evidence, cwd, *, figma_access_only=False):
         self.evidence = evidence
+        self.figma_access_only = figma_access_only
         self.cwd = Path(cwd).resolve()
         self.pending = {}
         self.observed = set()
@@ -376,7 +406,9 @@ class EvidenceAccess:
             if identity is None or block.get("is_error"):
                 return
             source = self.evidence[identity]
-            if not source.get("live") or self.has_version(block.get("content"), source["version"]):
+            content = block.get("content")
+            if not source.get("live") or (bool(content) if self.figma_access_only
+                                          else self.has_version(content, source["version"])):
                 self.observed.add(identity)
 
     def figma_blocker(self):
