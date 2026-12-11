@@ -1,4 +1,8 @@
 import json
+import subprocess
+import tempfile
+from pathlib import Path
+
 from .journal import active, persist
 from .requirements_sources import EvidenceAccess, FIGMA_SERVER, FIGMA_TOOLS, PLANNING_ROLES, unavailable
 from .worker_stream import invoke
@@ -18,7 +22,36 @@ class ClaudeWorker:
             return ["--no-session-persistence"]
         return ["--resume" if session["resume"] else "--session-id", session["id"]]
 
-    def run(self, role, request, checkout):
+    def probe_figma(self, targets):
+        """Check tool results for the linked nodes without accepting a design version."""
+        evidence = {identity: {**source, "kind": "figma", "live": True, "required": True}
+                    for identity, source in targets.items()}
+        request = {
+            "scope": "product",
+            "requirement_evidence": evidence,
+            "instruction": (
+                "Run a read-only Figma access check. Call mcp__figma__get_metadata once for each "
+                "listed file_key and node_id, using fileKey and nodeId parameters. "
+                "Use only those nodes. Return a JSON object with verdict checked. "
+                "The driver verifies successful tool results independently."
+            ),
+            "tools": ["StructuredOutput"],
+            "schema": {"type": "object", "properties": {"verdict": {"const": "checked"}},
+                       "required": ["verdict"], "additionalProperties": False},
+            "timeout_seconds": 90,
+        }
+        with tempfile.TemporaryDirectory(prefix="devfactory-figma-preflight-") as directory:
+            checkout = Path(directory)
+            access = EvidenceAccess(evidence, checkout, figma_access_only=True)
+            try:
+                self.run("planner", request, checkout, access=access)
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+                reason = "figma_probe_unavailable"
+            else:
+                reason = "figma_source_not_verified"
+        return {identity: access.figma_failure or reason for identity in targets if identity not in access.observed}
+
+    def run(self, role, request, checkout, *, access=None):
         # StructuredOutput is the CLI's schema submission tool.
         response = dict(request["schema"])
         definitions = response.pop("$defs", {})
@@ -31,6 +64,7 @@ class ClaudeWorker:
         }
         evidence = request.get("requirement_evidence", {}) if request.get("scope") == "product" and role in PLANNING_ROLES else {}
         figma = any(source.get("live") for source in evidence.values())
+        figma_tools = FIGMA_TOOLS[:1] if access and access.figma_access_only else FIGMA_TOOLS
         builtins = request.get("tools", ["Read", "Glob", "Grep", "StructuredOutput"])
         if figma:
             builtins = [name for name in builtins if name in {"Read", "Glob", "Grep", "StructuredOutput"}]
@@ -55,7 +89,7 @@ class ClaudeWorker:
         ]
         if figma:
             config = {"mcpServers": {"figma": {"type": "http", "url": FIGMA_SERVER}}}
-            args.extend(["--mcp-config", json.dumps(config), "--allowedTools", ",".join(FIGMA_TOOLS)])
+            args.extend(["--mcp-config", json.dumps(config), "--allowedTools", ",".join(figma_tools)])
         # A controlled comparison pins both arms to the same model and effort.
         model = self.model or request.get("model")
         effort = self.effort or request.get("effort")
@@ -67,13 +101,13 @@ class ClaudeWorker:
         if call is not None:
             call.update(requested_model=model, requested_effort=effort)
             if figma:
-                call.update(mcp_mode="restricted", allowed_figma_tools=list(FIGMA_TOOLS))
+                call.update(mcp_mode="restricted", allowed_figma_tools=list(figma_tools))
             persist(call)
         payload = {k: v for k, v in request.items() if k not in ("instruction", "tools", "schema", "session", "model", "effort")}
         session = request.get("session") or {}
         timeout = request.get("timeout_seconds", self.timeout)
-        tools = [*builtins, *(FIGMA_TOOLS if figma else ())]
-        access = EvidenceAccess(evidence, checkout) if evidence else None
+        tools = [*builtins, *(figma_tools if figma else ())]
+        access = access or (EvidenceAccess(evidence, checkout) if evidence else None)
         observation = {"observer": access.observe} if access else {}
         delta = {k: v for k, v in payload.items() if k not in ("context", "prior")}
         resume = session.get("resume", False)

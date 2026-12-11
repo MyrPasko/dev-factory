@@ -118,6 +118,8 @@ def doctor(root, deployment, issue, output=None, directory=None):
     if publication_problem:
         problems.insert(0, publication_problem)
     if deployment.get("driver_version") == "v3":
+        if not story.get("purifier_blockers"):
+            problems.extend(preflight.figma_checks(profile, story))
         problems.extend({"check": "candidate_runner", "status": "failed", "reason": "verification_feasibility",
                          "detail": detail} for detail in candidate_checks.capability_errors(profile))
     if blockers := story.get("purifier_blockers"):
